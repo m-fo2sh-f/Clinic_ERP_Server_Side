@@ -31,6 +31,7 @@ class ClinicSettingsResolverService
         'show_vitals' => true,
         'show_refraction' => true,
         'show_borders' => true,
+        'show_element_backgrounds' => false,
         'show_qr' => true,
         'show_rx_code' => true,
         'auto_print' => false,
@@ -341,7 +342,7 @@ class ClinicSettingsResolverService
         $currentTemplate = $setting->prescription_template ?: self::DEFAULT_PRESCRIPTION_TEMPLATE;
         $updatedTemplate = array_merge($currentTemplate, $data);
 
-        // Preserve uploaded image paths if not explicitly cleared
+        // Preserve verified server-managed image paths; never allow client payload hijacking via PUT
         if (! empty($data['clear_image'])) {
             $oldPath = $currentTemplate['image_path'] ?? null;
             if ($oldPath) {
@@ -352,8 +353,8 @@ class ClinicSettingsResolverService
             if (($updatedTemplate['mode'] ?? '') === 'custom_image') {
                 $updatedTemplate['mode'] = 'builtin';
             }
-        } elseif (empty($data['image_path']) && ! empty($currentTemplate['image_path'])) {
-            $updatedTemplate['image_path'] = $currentTemplate['image_path'];
+        } else {
+            $updatedTemplate['image_path'] = $currentTemplate['image_path'] ?? null;
         }
 
         if (! empty($data['clear_guide_image'])) {
@@ -363,8 +364,8 @@ class ClinicSettingsResolverService
                 $this->storageService->deleteImage($oldGuidePath, $tenantId);
             }
             $updatedTemplate['guide_image_path'] = null;
-        } elseif (empty($data['guide_image_path']) && ! empty($currentTemplate['guide_image_path'])) {
-            $updatedTemplate['guide_image_path'] = $currentTemplate['guide_image_path'];
+        } else {
+            $updatedTemplate['guide_image_path'] = $currentTemplate['guide_image_path'] ?? null;
         }
 
         // Clean internal helper keys
@@ -439,8 +440,9 @@ class ClinicSettingsResolverService
             $this->storageService->deleteImage($oldPath, $tenantId);
         }
 
-        // Store new image with isolated subfolder
-        $subFolder = $verifiedDoctorId ? "doctor_{$verifiedDoctorId}" : 'default';
+        // Store new image with isolated subfolder per doctor and image type (background vs guide)
+        $baseSubFolder = $verifiedDoctorId ? "doctor_{$verifiedDoctorId}" : 'default';
+        $subFolder = $imageField === 'guide_image_path' ? "{$baseSubFolder}_guide" : $baseSubFolder;
         $storedPath = $this->storageService->storeImage($file, $tenantId, $branchId, $subFolder);
 
         $currentTemplate[$imageField] = $storedPath;

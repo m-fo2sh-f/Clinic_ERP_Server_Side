@@ -42,6 +42,7 @@ class PrescriptionTemplateResource extends JsonResource
             'show_vitals' => (bool) ($data['show_vitals'] ?? true),
             'show_refraction' => (bool) ($data['show_refraction'] ?? true),
             'show_borders' => (bool) ($data['show_borders'] ?? true),
+            'show_element_backgrounds' => (bool) ($data['show_element_backgrounds'] ?? false),
             'show_qr' => (bool) ($data['show_qr'] ?? true),
             'show_rx_code' => (bool) ($data['show_rx_code'] ?? true),
             'standard_flow_layout' => $data['standard_flow_layout'] ?? 'side_by_side',

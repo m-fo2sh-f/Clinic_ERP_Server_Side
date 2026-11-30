@@ -42,6 +42,7 @@ class AuthController extends Controller
                     'is_super_admin' => true,
                     'roles' => ['super_admin'],
                     'permissions' => ['platform.manage'],
+                    'locale' => $user->locale ?? 'ar',
                 ],
                 'branches' => [],
             ], 200);
@@ -121,6 +122,7 @@ class AuthController extends Controller
                 'is_super_admin' => false,
                 'roles' => $roles,
                 'permissions' => $permissions,
+                'locale' => $user->locale ?? 'ar',
             ],
             'branches' => $branches,
         ]);
@@ -152,6 +154,7 @@ class AuthController extends Controller
                     'is_super_admin' => true,
                     'roles' => ['super_admin'],
                     'permissions' => ['platform.manage'],
+                    'locale' => $user->locale ?? 'ar',
                 ],
                 'branches' => [],
             ]);
@@ -197,6 +200,7 @@ class AuthController extends Controller
                 'is_super_admin' => false,
                 'roles' => method_exists($user, 'getRoleNames') ? $user->getRoleNames() : [],
                 'permissions' => method_exists($user, 'getAllPermissions') ? $user->getAllPermissions()->pluck('name') : [],
+                'locale' => $user->locale ?? 'ar',
             ] : null,
             'branches' => $branches,
         ]);

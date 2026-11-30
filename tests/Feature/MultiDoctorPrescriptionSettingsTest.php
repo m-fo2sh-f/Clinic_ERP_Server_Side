@@ -11,6 +11,8 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Services\Clinic\Encounter\EncounterService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Spatie\Permission\Models\Role;
@@ -175,5 +177,115 @@ class MultiDoctorPrescriptionSettingsTest extends TestCase
         $this->assertEquals(62, $enc->vitals['refraction']['pd']);
         $this->assertArrayNotHasKey('malicious', $enc->vitals);
         tenancy()->end();
+    }
+
+    public function test_prescription_template_persists_element_backgrounds_vitals_direction_and_refraction_split(): void
+    {
+        $defaultRes = $this->authJson($this->owner, 'GET', '/api/v1/clinic-settings/prescription-template')
+            ->assertOk();
+
+        $defaultRes->assertJsonPath('data.show_element_backgrounds', false)
+            ->assertJsonPath('data.vitals_direction', 'horizontal');
+
+        $freeformPayload = [
+            'A4' => [
+                'refraction_mode' => 'split',
+                'vitals_block' => [
+                    'x_pct' => 5,
+                    'y_pct' => 10,
+                    'width_pct' => 90,
+                    'height_pct' => 15,
+                    'vitals_direction' => 'vertical',
+                    'show_background' => false,
+                ],
+                'refraction_block' => [
+                    'x_pct' => 5,
+                    'y_pct' => 26,
+                    'width_pct' => 90,
+                    'height_pct' => 13,
+                    'mode' => 'split',
+                    'show_background' => true,
+                    'split_items' => [
+                        'refr_od_sph' => ['x_pct' => 5, 'y_pct' => 26, 'width_pct' => 14, 'height_pct' => 4, 'is_visible' => true, 'show_background' => false],
+                    ],
+                ],
+            ],
+        ];
+
+        $this->authJson($this->owner, 'PUT', '/api/v1/clinic-settings/prescription-template', [
+            'layout_mode' => 'freeform_canvas',
+            'mode' => 'custom_image',
+            'paper_size' => 'A4',
+            'vitals_direction' => 'vertical',
+            'show_element_backgrounds' => true,
+            'freeform_layout' => $freeformPayload,
+        ])->assertOk()
+            ->assertJsonPath('data.show_element_backgrounds', true)
+            ->assertJsonPath('data.vitals_direction', 'vertical')
+            ->assertJsonPath('data.freeform_layout.A4.refraction_mode', 'split')
+            ->assertJsonPath('data.freeform_layout.A4.refraction_block.mode', 'split')
+            ->assertJsonPath('data.freeform_layout.A4.vitals_block.vitals_direction', 'vertical')
+            ->assertJsonPath('data.freeform_layout.A4.vitals_block.show_background', false);
+    }
+
+    public function test_stationery_and_guide_images_are_isolated_and_put_cannot_hijack_image_paths(): void
+    {
+        Storage::fake('public_shared');
+
+        $stationery = UploadedFile::fake()->image('stationery.png', 800, 1100);
+        $guide = UploadedFile::fake()->image('guide.png', 800, 1100);
+
+        $res1 = $this->authJson($this->owner, 'POST', '/api/v1/clinic-settings/prescription-template/image', [
+            'image' => $stationery,
+            'image_type' => 'image',
+        ])->assertOk();
+        $stationeryPath = $res1->json('data.image_path');
+
+        $res2 = $this->authJson($this->owner, 'POST', '/api/v1/clinic-settings/prescription-template/image', [
+            'image' => $guide,
+            'image_type' => 'guide_image',
+        ])->assertOk();
+        $guidePath = $res2->json('data.guide_image_path');
+
+        $this->assertNotNull($stationeryPath);
+        $this->assertNotNull($guidePath);
+        $this->assertNotEquals($stationeryPath, $guidePath);
+        $this->assertTrue(Storage::disk('public_shared')->exists($stationeryPath));
+        $this->assertTrue(Storage::disk('public_shared')->exists($guidePath));
+
+        // Attempt to forge image_path via PUT must not overwrite server-managed path
+        $res3 = $this->authJson($this->owner, 'PUT', '/api/v1/clinic-settings/prescription-template', [
+            'mode' => 'custom_image',
+            'paper_size' => 'A4',
+            'image_path' => 'tenants/victim/templates/hijack.png',
+            'guide_image_path' => 'tenants/victim/templates/hijack_guide.png',
+        ])->assertOk();
+
+        $this->assertEquals($stationeryPath, $res3->json('data.image_path'));
+        $this->assertEquals($guidePath, $res3->json('data.guide_image_path'));
+    }
+
+    public function test_switching_vitals_refraction_off_persists_false_state(): void
+    {
+        $this->authJson($this->owner, 'PUT', '/api/v1/clinic-settings/vitals-config', [
+            'enabled_keys' => ['blood_pressure'],
+            'enable_refraction' => true,
+            'refraction_card_enabled' => true,
+            'custom_vitals' => [],
+        ])->assertOk()->assertJsonPath('data.enable_refraction', true);
+
+        $this->authJson($this->owner, 'PUT', '/api/v1/clinic-settings/vitals-config', [
+            'enabled_keys' => ['blood_pressure', 'heart_rate', 'temperature'],
+            'enable_refraction' => false,
+            'refraction_card_enabled' => false,
+            'custom_vitals' => [],
+        ])->assertOk()
+            ->assertJsonPath('data.enable_refraction', false)
+            ->assertJsonPath('data.refraction_card_enabled', false);
+
+        $this->authJson($this->owner, 'GET', '/api/v1/clinic-settings/prescription-template')
+            ->assertOk()
+            ->assertJsonPath('data.vitals_config.enable_refraction', false)
+            ->assertJsonPath('data.vitals_config.refraction_card_enabled', false);
     }
 }

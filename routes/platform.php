@@ -6,6 +6,7 @@ use App\Http\Controllers\Api\V1\Platform\PlatformMetricsController;
 use App\Http\Controllers\Api\V1\Platform\PlatformTenantBranchController;
 use App\Http\Controllers\Api\V1\Platform\PlatformTenantController;
 use App\Http\Controllers\Api\V1\Platform\PlatformTenantStaffController;
+use App\Http\Controllers\Api\V1\Profile\ProfileLocaleController;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -24,6 +25,7 @@ Route::prefix('api/v1')->group(function () {
     Route::middleware('auth:sanctum')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::post('/logout', [AuthController::class, 'logout']);
+        Route::patch('/profile/locale', [ProfileLocaleController::class, 'update']);
     });
 });
 

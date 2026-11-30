@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\EnsureUserBelongsToTenant;
 use App\Http\Middleware\EnsureUserIsSuperAdmin;
+use App\Http\Middleware\SetApiLocale;
 use App\Http\Middleware\SetBranchContext;
 use Illuminate\Auth\Access\AuthorizationException;
 // 🎯 1. استدعاء Middleware الخاصة بـ Spatie Permission
@@ -48,6 +49,14 @@ return Application::configure(basePath: dirname(__DIR__))
             'sanctum/csrf-cookie',
         ]);
 
+        // 🌐 تفعيل الـ Localization وتحديد لغة الـ API مع هيدر Vary: Accept-Language
+        $middleware->web(append: [
+            SetApiLocale::class,
+        ]);
+        $middleware->api(prepend: [
+            SetApiLocale::class,
+        ]);
+
         // SetBranchContext moved to authenticated tenant routes
     })
     ->withExceptions(function (Exceptions $exceptions): void {
@@ -62,7 +71,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     return response()->json([
                         'success' => false,
                         'error_code' => 'VALIDATION_FAILED',
-                        'message' => 'بيانات الإدخال غير صالحة أو غير مكتملة.',
+                        'message' => __('messages.validation_failed'),
                         'details' => $e->errors(),
                     ], 422);
                 }
@@ -72,7 +81,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     return response()->json([
                         'success' => false,
                         'error_code' => 'UNAUTHENTICATED',
-                        'message' => 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مرة أخرى.',
+                        'message' => __('auth.unauthenticated'),
                         'details' => [],
                     ], 401);
                 }
@@ -85,7 +94,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     return response()->json([
                         'success' => false,
                         'error_code' => 'FORBIDDEN',
-                        'message' => $e->getMessage() ?: 'عذراً، ليس لديك صلاحية للوصول إلى هذا السجل أو هذا الفرع.',
+                        'message' => $e->getMessage() ?: __('messages.access_denied'),
                         'details' => [],
                     ], 403);
                 }
@@ -96,7 +105,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     return response()->json([
                         'success' => false,
                         'error_code' => 'NOT_FOUND',
-                        'message' => 'عذراً، السجل المطلوب غير موجود أو تم حذفه.',
+                        'message' => __('messages.not_found'),
                         'details' => [],
                     ], 404);
                 }
@@ -106,7 +115,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     return response()->json([
                         'success' => false,
                         'error_code' => 'CONFLICT',
-                        'message' => $e->getMessage() ?: 'تعارض في حالة العملية الحالية.',
+                        'message' => $e->getMessage() ?: __('messages.conflict'),
                         'details' => [],
                     ], 409);
                 }

@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\V1\Clinic\Patient\PatientController;
 use App\Http\Controllers\Api\V1\Clinic\Queue\LiveQueueController;
 use App\Http\Controllers\Api\V1\Clinic\Settings\PrescriptionTemplateController;
 use App\Http\Controllers\Api\V1\Clinic\Settings\VitalsConfigController;
+use App\Http\Controllers\Api\V1\Profile\ProfileLocaleController;
 use App\Http\Middleware\SetBranchContext;
 use Illuminate\Support\Facades\Broadcast;
 use Illuminate\Support\Facades\Route;
@@ -42,6 +43,7 @@ Route::middleware([
         // تسجيل الخروج وجلب البيانات الشخصية
         Route::post('/api/v1/logout', [AuthController::class, 'logout']);
         Route::get('/api/v1/me', [AuthController::class, 'me']);
+        Route::patch('/api/v1/profile/locale', [ProfileLocaleController::class, 'update']);
         Route::prefix('api/v1')->middleware('throttle:120,1')->group(function () {
             // 👑 أ. روتات مالك العيادة فقط (Clinic Owner Only) - إدارة الكتالوج والأسعار
             Route::middleware('role:clinic_owner')->group(function () {
