@@ -47,13 +47,15 @@ class SetApiLocale
         $rawHeader = $request->header('Accept-Language');
 
         if (is_string($rawHeader) && trim($rawHeader) !== '') {
-            // Extract the primary language code before any region or quality factor
+            // Extract the primary language tag before any quality factor or secondary tags
             // Examples: "ar-EG,ar;q=0.9", "en-US,en;q=0.8", "ar"
             $primary = strtolower(trim(explode(',', explode(';', $rawHeader)[0])[0]));
-            $langCode = substr($primary, 0, 2);
 
-            if (in_array($langCode, self::ALLOWED_LOCALES, true)) {
-                return $langCode;
+            if (preg_match('/^(ar|en)(?:[-_][a-z]{2,8})?$/i', $primary, $matches) === 1) {
+                $langCode = strtolower($matches[1]);
+                if (in_array($langCode, self::ALLOWED_LOCALES, true)) {
+                    return $langCode;
+                }
             }
         }
 

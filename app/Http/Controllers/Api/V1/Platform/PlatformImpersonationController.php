@@ -22,7 +22,7 @@ class PlatformImpersonationController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'message' => 'تم إنشاء جلسة الدخول المؤقتة بنجاح (صالحة لمدة 15 دقيقة)',
+            'message' => 'تم إنشاء رمز الدخول المؤقت لمرة واحدة بنجاح (صالح لمدة دقيقتين)',
             'data' => $result,
         ]);
     }

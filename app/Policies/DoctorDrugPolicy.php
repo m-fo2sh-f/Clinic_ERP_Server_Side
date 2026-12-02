@@ -22,7 +22,7 @@ class DoctorDrugPolicy
      */
     public function view(User $user, DoctorDrug $doctorDrug): bool
     {
-        return (int) $user->id === (int) $doctorDrug->doctor_id;
+        return $this->ownsRecord($user, $doctorDrug);
     }
 
     /**
@@ -38,7 +38,7 @@ class DoctorDrugPolicy
      */
     public function update(User $user, DoctorDrug $doctorDrug): bool
     {
-        return (int) $user->id === (int) $doctorDrug->doctor_id;
+        return $this->ownsRecord($user, $doctorDrug);
     }
 
     /**
@@ -46,6 +46,13 @@ class DoctorDrugPolicy
      */
     public function delete(User $user, DoctorDrug $doctorDrug): bool
     {
-        return (int) $user->id === (int) $doctorDrug->doctor_id;
+        return $this->ownsRecord($user, $doctorDrug);
+    }
+
+    private function ownsRecord(User $user, DoctorDrug $doctorDrug): bool
+    {
+        return $user->id !== null
+            && $doctorDrug->doctor_id !== null
+            && (string) $user->id === (string) $doctorDrug->doctor_id;
     }
 }

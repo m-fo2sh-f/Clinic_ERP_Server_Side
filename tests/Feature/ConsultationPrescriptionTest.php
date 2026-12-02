@@ -11,9 +11,10 @@ use App\Models\LiveQueue;
 use App\Models\Patient;
 use App\Models\Prescription;
 use App\Models\PrescriptionItem;
+use App\Models\Service;
 use App\Models\Tenant;
 use App\Models\User;
-use App\Services\Clinic\ConsultationService;
+use App\Services\Clinic\Encounter\EncounterService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Spatie\Permission\Models\Role;
@@ -105,7 +106,14 @@ class ConsultationPrescriptionTest extends TestCase
             'barcode' => '6220000111122',
         ]);
 
-        $this->tokenA = $this->doctorA->createToken('doc-token')->plainTextToken;
+        Service::create([
+            'name' => 'كشف استشاري',
+            'code' => 'CONSULTATION',
+            'default_price' => 150.00,
+            'is_active' => true,
+        ]);
+
+        $this->tokenA = $this->doctorA->createToken('doc-token', ["tenant:{$this->tenantA->id}"])->plainTextToken;
 
         tenancy()->end();
     }
@@ -113,14 +121,29 @@ class ConsultationPrescriptionTest extends TestCase
     /** @test */
     public function test_complete_consultation_creates_prescription_and_items_via_eloquent(): void
     {
+        $domain = $this->tenantA->domains()->first()->domain;
+
+        $startResponse = $this->withHeader('Authorization', 'Bearer '.$this->tokenA)
+            ->withHeader('X-Branch-ID', $this->branchA->id)
+            ->postJson("http://{$domain}/api/v1/encounters/quick-start", [
+                'branch_id' => $this->branchA->id,
+                'patient_id' => $this->patientA->id,
+                'appointment_id' => $this->appointmentA->id,
+                'type' => 'check_up',
+            ]);
+
+        $startResponse->assertStatus(201);
+        $encounterId = $startResponse->json('data.id');
+        $this->assertNotEmpty($encounterId);
+
+        tenancy()->initialize($this->tenantA);
+        $this->liveQueueA->update(['encounter_id' => $encounterId]);
+        tenancy()->end();
+
         $payload = [
-            'live_queue_id' => $this->liveQueueA->id,
-            'appointment_id' => $this->appointmentA->id,
-            'patient_id' => $this->patientA->id,
-            'branch_id' => $this->branchA->id,
             'chief_complaint' => 'صداع مستمر وحمى خفيفة',
-            'examination_findings' => 'الحلق ملتهب قليلاً',
-            'diagnoses' => ['نزلة برد حادة'],
+            'clinical_examination' => 'الحلق ملتهب قليلاً',
+            'diagnosis' => ['نزلة برد حادة'],
             'vitals' => [
                 'temperature' => '38.2',
                 'blood_pressure' => '120/80',
@@ -128,39 +151,37 @@ class ConsultationPrescriptionTest extends TestCase
             'medications' => [
                 [
                     'drug_id' => $this->drugPanadol->id,
-                    'name' => 'Panadol Extra',
-                    'dosage' => 'قرص واحد',
-                    'frequency' => 'كل 8 ساعات',
-                    'duration' => '5 أيام',
-                    'instructions' => 'بعد الأكل',
+                    'drug_name' => 'Panadol Extra',
+                    'dosage' => 'قرص واحد كل 8 ساعات لمدة 5 أيام بعد الأكل',
                     'sort_order' => 1,
                 ],
                 [
-                    'name' => 'فيتامين سي فوار',
-                    'dosage' => 'كيس فوار',
-                    'frequency' => 'مرة يومياً',
-                    'duration' => '10 أيام',
-                    'instructions' => 'صباحاً على نصف كوب ماء',
+                    'drug_name' => 'فيتامين سي فوار',
+                    'dosage' => 'كيس فوار مرة يومياً لمدة 10 أيام صباحاً على نصف كوب ماء',
                     'sort_order' => 2,
                 ],
             ],
             'general_advice' => 'الراحة التامة والإكثار من السوائل الدافئة',
+            'payments' => [
+                ['method' => 'cash', 'amount' => 150.00],
+            ],
         ];
 
-        $domain = $this->tenantA->domains()->first()->domain;
+        $this->app['auth']->forgetGuards();
         $response = $this->withHeader('Authorization', 'Bearer '.$this->tokenA)
-            ->postJson("http://{$domain}/api/v1/consultations/complete", $payload);
+            ->withHeader('X-Branch-ID', $this->branchA->id)
+            ->postJson("http://{$domain}/api/v1/encounters/{$encounterId}/complete", $payload);
 
         $response->assertStatus(200);
         $response->assertJson([
             'status' => 'success',
-            'message' => 'Consultation completed successfully',
         ]);
 
         // 1. Verify Prescription was created under Tenant A
+        tenancy()->initialize($this->tenantA);
         $prescription = Prescription::where('appointment_id', $this->appointmentA->id)->first();
         $this->assertNotNull($prescription);
-        $this->assertEquals($this->tenantA->id, $prescription->tenant_id);
+        $this->assertEquals($encounterId, $prescription->encounter_id);
 
         // 2. Verify PrescriptionItems were created via Eloquent relationship
         $items = PrescriptionItem::where('prescription_id', $prescription->id)->orderBy('sort_order')->get();
@@ -170,7 +191,7 @@ class ConsultationPrescriptionTest extends TestCase
         $this->assertEquals($prescription->id, $items[0]->prescription_id);
         $this->assertEquals($this->drugPanadol->id, $items[0]->drug_id);
         $this->assertEquals('Panadol Extra', $items[0]->drug_name);
-        $this->assertEquals('قرص واحد', $items[0]->dosage);
+        $this->assertEquals('قرص واحد كل 8 ساعات لمدة 5 أيام بعد الأكل', $items[0]->dosage);
         $this->assertEquals(1, $items[0]->sort_order);
 
         // Second Item assertions (custom drug without drug_id)
@@ -181,30 +202,29 @@ class ConsultationPrescriptionTest extends TestCase
 
         // 3. Verify LiveQueue was marked completed
         $this->assertEquals(LiveQueueStatus::COMPLETED->value, $this->liveQueueA->fresh()->status->value);
+        tenancy()->end();
     }
 
     /** @test */
     public function test_prescription_items_are_strictly_isolated_from_other_tenants(): void
     {
-        // 1. Create prescription & items in Tenant A directly via ConsultationService
+        // 1. Create prescription & items in Tenant A directly via EncounterService
         tenancy()->initialize($this->tenantA);
         auth()->login($this->doctorA);
-        $service = app(ConsultationService::class);
+        $service = app(EncounterService::class);
+        $encounter = $service->startEncounterFromQueue($this->liveQueueA, $this->doctorA->id);
+        $this->liveQueueA->update(['encounter_id' => $encounter->id]);
 
-        $result = $service->completeConsultation([
-            'live_queue_id' => $this->liveQueueA->id,
-            'appointment_id' => $this->appointmentA->id,
-            'patient_id' => $this->patientA->id,
-            'branch_id' => $this->branchA->id,
+        $result = $service->completeEncounter($encounter->id, [
             'chief_complaint' => 'شكوى خاصة بالعيادة أ',
-            'diagnoses' => ['تشخيص أ'],
+            'diagnosis' => ['تشخيص أ'],
             'medications' => [
                 [
-                    'name' => 'دواء سري خاص بتينانت أ',
+                    'drug_name' => 'دواء سري خاص بتينانت أ',
                     'dosage' => '1 قرص',
                 ],
             ],
-        ]);
+        ], $this->doctorA->id);
 
         $prescriptionA = $result['prescription'];
         tenancy()->end();
@@ -213,7 +233,7 @@ class ConsultationPrescriptionTest extends TestCase
         tenancy()->initialize($this->tenantB);
         setPermissionsTeamId($this->tenantB->id);
 
-        // PrescriptionItem query under Tenant B MUST return empty (BelongsToTenant isolation)
+        // PrescriptionItem query under Tenant B MUST return empty (separate tenant database isolation)
         $itemsInTenantB = PrescriptionItem::where('prescription_id', $prescriptionA->id)->get();
         $this->assertCount(0, $itemsInTenantB);
 
@@ -237,5 +257,24 @@ class ConsultationPrescriptionTest extends TestCase
             \RuntimeException::class,
             'Tenant context missing for prescription.'
         );
+    }
+
+    protected function tearDown(): void
+    {
+        if (function_exists('tenancy') && tenancy()->initialized) {
+            tenancy()->end();
+        }
+
+        foreach (['tenantA', 'tenantB'] as $prop) {
+            if (isset($this->{$prop})) {
+                try {
+                    $this->{$prop}->delete();
+                } catch (\Throwable) {
+                    // Ignore cleanup error if DB already dropped
+                }
+            }
+        }
+
+        parent::tearDown();
     }
 }

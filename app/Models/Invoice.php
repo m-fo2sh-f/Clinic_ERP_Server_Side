@@ -73,12 +73,13 @@ class Invoice extends Model
      */
     public function recalculateTotals(): self
     {
-        $subtotal = $this->items()->sum('total');
-        $discount = (float) ($this->discount ?? 0);
-        $total = max(0, (float) $subtotal - $discount);
+        $subtotal = round((float) $this->items()->sum('total'), 2);
+        $discount = min($subtotal, max(0.0, round((float) ($this->discount ?? 0), 2)));
+        $total = max(0.0, round($subtotal - $discount, 2));
 
         $this->update([
             'subtotal' => $subtotal,
+            'discount' => $discount,
             'total' => $total,
         ]);
 

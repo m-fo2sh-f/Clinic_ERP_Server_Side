@@ -383,12 +383,24 @@ class PrescriptionTemplateEngineTest extends TestCase
         $this->assertNotNull($imagePath);
         $filename = basename($imagePath);
 
-        // Access via public serve route within tenant domain (no bearer token required for iFrame/print)
-        $serveRes = $this->get("http://{$this->domain}/api/v1/clinic-settings/prescription-template/image/{$filename}");
+        // Access via public serve route within tenant domain with an allowed Origin
+        $serveRes = $this->withHeader('Origin', 'http://localhost:5173')
+            ->get("http://{$this->domain}/api/v1/clinic-settings/prescription-template/image/{$filename}");
 
         $serveRes->assertOk();
         $this->assertStringContainsString('image/png', $serveRes->headers->get('Content-Type'));
-        $this->assertEquals('*', $serveRes->headers->get('Access-Control-Allow-Origin'));
+        $this->assertEquals('http://localhost:5173', $serveRes->headers->get('Access-Control-Allow-Origin'));
+        $this->assertStringContainsString('Origin', (string) $serveRes->headers->get('Vary'));
+        $this->assertEquals('cross-origin', $serveRes->headers->get('Cross-Origin-Resource-Policy'));
+
+        // Untrusted origin must not receive CORS reflection or cross-origin resource allowance
+        $evilRes = $this->withHeader('Origin', 'https://evil.example.com')
+            ->get("http://{$this->domain}/api/v1/clinic-settings/prescription-template/image/{$filename}");
+
+        $evilRes->assertOk();
+        $this->assertNull($evilRes->headers->get('Access-Control-Allow-Origin'));
+        $this->assertStringContainsString('Origin', (string) $evilRes->headers->get('Vary'));
+        $this->assertEquals('same-origin', $evilRes->headers->get('Cross-Origin-Resource-Policy'));
     }
 
     public function test_serve_image_returns_404_for_non_existent_file(): void

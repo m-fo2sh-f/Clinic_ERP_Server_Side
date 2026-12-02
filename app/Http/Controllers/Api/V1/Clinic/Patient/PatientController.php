@@ -3,10 +3,13 @@
 namespace App\Http\Controllers\Api\V1\Clinic\Patient;
 
 use App\Http\Controllers\Controller;
+use App\Http\Resources\Api\V1\Billing\InvoiceResource;
+use App\Http\Resources\Api\V1\Encounter\EncounterResource;
 use App\Http\Resources\Api\V1\Patient\PatientHistoryResource;
 use App\Http\Resources\Api\V1\Patient\PatientResource;
 use App\Models\Patient;
 use App\Services\Clinic\Patient\PatientService;
+use App\Support\SqlLikeSanitizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -180,19 +183,25 @@ class PatientController extends Controller
         $digits = preg_replace('/[^\d]/', '', $query);
         $localDigits = preg_replace('/^(?:20)/', '0', $digits);
 
+        $likeQuery = SqlLikeSanitizer::contains($query);
+        $likeDigits = strlen($digits) >= 2 ? SqlLikeSanitizer::contains($digits) : null;
+        $likeLocalDigits = (strlen($localDigits) >= 2 && $localDigits !== $digits)
+            ? SqlLikeSanitizer::contains($localDigits)
+            : null;
+
         // 🔒 استبعاد البيانات الطبية الحساسة (chronic_diseases, allergies) لحماية الخصوصية
         $patients = Patient::query()
-            ->where(function ($q) use ($query, $digits, $localDigits) {
-                $q->where('name', 'LIKE', "%{$query}%")
-                    ->orWhere('medical_number', 'LIKE', "%{$query}%")
-                    ->orWhere('phone', 'LIKE', "%{$query}%");
+            ->where(function ($q) use ($likeQuery, $likeDigits, $likeLocalDigits) {
+                $q->where('name', 'LIKE', $likeQuery)
+                    ->orWhere('medical_number', 'LIKE', $likeQuery)
+                    ->orWhere('phone', 'LIKE', $likeQuery);
 
-                if (strlen($digits) >= 2) {
-                    $q->orWhere('phone', 'LIKE', "%{$digits}%");
+                if ($likeDigits !== null) {
+                    $q->orWhere('phone', 'LIKE', $likeDigits);
                 }
 
-                if (strlen($localDigits) >= 2 && $localDigits !== $digits) {
-                    $q->orWhere('phone', 'LIKE', "%{$localDigits}%");
+                if ($likeLocalDigits !== null) {
+                    $q->orWhere('phone', 'LIKE', $likeLocalDigits);
                 }
             })
             ->select(['id', 'name', 'phone', 'medical_number', 'age', 'gender', 'blood_group'])
@@ -210,15 +219,24 @@ class PatientController extends Controller
      */
     public function medicalProfile(Request $request, string $id): JsonResponse
     {
-        $user = $request->user();
-        if ($user && ! $user->hasAnyRole(['doctor', 'clinic_owner'])) {
-            abort(403, 'غير مصرح لموظف الاستقبال بالاطلاع على الملف الطبي السريري للمريض.');
+        $branchId = $request->query('branch_id');
+        if ($branchId) {
+            $this->authorizeBranchAccess($request->user(), $branchId);
         }
 
-        $patient = Patient::with([
-            'encounters' => fn ($q) => $q->orderByDesc('created_at')->limit(10)->with(['doctor', 'prescription.items']),
-            'invoices' => fn ($q) => $q->orderByDesc('created_at')->limit(5)->with('payments'),
-        ])->findOrFail($id);
+        $patient = Patient::findOrFail($id);
+        $this->authorize('viewClinicalHistory', $patient);
+
+        $patient->load([
+            'encounters' => fn ($q) => $q->when($branchId, fn ($bq) => $bq->where('branch_id', $branchId))
+                ->orderByDesc('created_at')
+                ->limit(10)
+                ->with(['doctor', 'branch', 'prescription.items']),
+            'invoices' => fn ($q) => $q->when($branchId, fn ($bq) => $bq->where('branch_id', $branchId))
+                ->orderByDesc('created_at')
+                ->limit(5)
+                ->with(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']),
+        ]);
 
         return response()->json([
             'status' => 'success',
@@ -234,8 +252,8 @@ class PatientController extends Controller
                 'allergies' => $patient->allergies,
                 'surgeries' => $patient->surgeries,
                 'medical_history' => $patient->medical_history,
-                'encounters' => $patient->encounters,
-                'invoices' => $patient->invoices,
+                'encounters' => EncounterResource::collection($patient->encounters),
+                'invoices' => InvoiceResource::collection($patient->invoices),
             ],
         ]);
     }
@@ -258,12 +276,14 @@ class PatientController extends Controller
      */
     public function getHistory(Request $request, string $id): JsonResponse
     {
-        $user = $request->user();
-        if ($user && method_exists($user, 'hasAnyRole') && ! $user->hasAnyRole(['doctor', 'clinic_owner'])) {
-            abort(403, 'غير مصرح لموظف الاستقبال بالاطلاع على السجل الطبي للمريض.');
-        }
+        $patient = Patient::findOrFail($id);
+        $this->authorize('viewClinicalHistory', $patient);
 
         $branchId = $request->query('branch_id');
+        if ($branchId) {
+            $this->authorizeBranchAccess($request->user(), $branchId);
+        }
+
         $patient = $this->patientService->getPatientHistory($id, $branchId);
 
         return response()->json([
@@ -277,12 +297,9 @@ class PatientController extends Controller
      */
     public function destroy(Request $request, string $id): JsonResponse
     {
-        $user = $request->user();
-        if ($user && method_exists($user, 'hasRole') && ! $user->hasRole('clinic_owner')) {
-            abort(403, 'حذف ملف المريض مقتصر على مالك العيادة فقط.');
-        }
-
         $patient = Patient::findOrFail($id);
+        $this->authorize('delete', $patient);
+
         $patient->delete();
 
         return response()->json([

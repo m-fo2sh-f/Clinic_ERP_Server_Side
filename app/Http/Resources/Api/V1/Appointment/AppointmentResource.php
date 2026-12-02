@@ -39,9 +39,9 @@ class AppointmentResource extends JsonResource
             'appointment_time' => $this->appointment_time?->toIso8601String() ?? (string) $this->appointment_time,
             'type' => $this->type instanceof \BackedEnum ? $this->type->value : $this->type,
             'status' => $this->status instanceof \BackedEnum ? $this->status->value : $this->status,
-            'chief_complaint' => $this->chief_complaint,
 
             // 🔒 حقول طبية محجوبة عن موظف الاستقبال ومتاحة للطبيب والمالك فقط:
+            'chief_complaint' => $this->when($canViewClinicalDetails, $this->chief_complaint),
             'diagnosis' => $this->when($canViewClinicalDetails, $diagnosisArray),
             'clinical_examination' => $this->when($canViewClinicalDetails, $this->clinical_examination),
             'vitals' => $this->when($canViewClinicalDetails, $this->vitals),

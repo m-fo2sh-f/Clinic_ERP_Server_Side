@@ -48,6 +48,16 @@ class DoctorDrugsTest extends TestCase
         $this->tenant = Tenant::create(['id' => $tenantId]);
         $this->tenant->domains()->create(['domain' => $this->domain]);
 
+        // Seed central drug strictly in central context before tenant initialization
+        CentralDrug::firstOrCreate(
+            ['trade_name' => 'Augmentin 1g Tabs'],
+            [
+                'active_ingredient' => 'Amoxicillin + Clavulanic Acid',
+                'form' => 'Tablet',
+                'strength' => '1g',
+            ]
+        );
+
         tenancy()->initialize($this->tenant);
         setPermissionsTeamId($this->tenant->id);
 
@@ -74,16 +84,6 @@ class DoctorDrugsTest extends TestCase
         ]);
         $this->receptionist->assignRole('receptionist');
         $this->receptionist->branches()->attach($this->branch->id);
-
-        // Seed central drug strictly with purified columns
-        CentralDrug::firstOrCreate(
-            ['trade_name' => 'Augmentin 1g Tabs'],
-            [
-                'active_ingredient' => 'Amoxicillin + Clavulanic Acid',
-                'form' => 'Tablet',
-                'strength' => '1g',
-            ]
-        );
     }
 
     protected function tearDown(): void

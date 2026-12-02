@@ -127,7 +127,7 @@ class UploadPrescriptionImageRequest extends FormRequest
 
                         return;
                     }
-                    if (is_resource($gdImage)) {
+                    if ($gdImage instanceof \GdImage || is_resource($gdImage)) {
                         imagedestroy($gdImage);
                     }
                 }

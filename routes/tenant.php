@@ -27,7 +27,8 @@ Route::middleware([
 
     // 🔓 1. روتات عامة مفتوحة للجميع (Public Routes)
     Route::get('/sanctum/csrf-cookie', fn () => response()->noContent());
-    Route::post('/api/v1/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+    Route::post('/api/v1/login', [AuthController::class, 'login'])->middleware('throttle:login');
+    Route::post('/api/v1/impersonation/exchange', [AuthController::class, 'exchangeImpersonation'])->middleware('throttle:login');
     Route::get('/api/v1/public/live-queues', [LiveQueueController::class, 'publicIndex'])->middleware('throttle:120,1');
     Route::get('/api/v1/clinic-settings/prescription-template/image/{filename}', [PrescriptionTemplateController::class, 'serveImage'])
         ->where('filename', '[a-zA-Z0-9_\-]+\.(jpg|jpeg|png|webp)')

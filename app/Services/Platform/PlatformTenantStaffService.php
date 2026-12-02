@@ -7,7 +7,9 @@ use App\Models\PlatformAuditLog;
 use App\Models\Tenant;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 
 class PlatformTenantStaffService
 {
@@ -28,15 +30,39 @@ class PlatformTenantStaffService
                 abort(422, 'واحد أو أكثر من الفروع المحددة لا تنتمي إلى هذا المستأجر.');
             }
 
-            $user->update([
+            $wasActive = (bool) ($user->is_active ?? true);
+
+            $updates = [
                 'name' => $data['name'],
                 'email' => $data['email'],
-            ]);
+            ];
+
+            if (array_key_exists('is_active', $data)) {
+                $updates['is_active'] = (bool) $data['is_active'];
+            }
+
+            $user->update($updates);
+            $isActiveNow = (bool) ($user->is_active ?? true);
+
+            if (! $isActiveNow) {
+                $user->tokens()->delete();
+            }
 
             $user->branches()->sync($branchIds);
 
             if (isset($data['roles'])) {
                 $user->syncRoles($data['roles']);
+            }
+
+            if (array_key_exists('is_active', $data) && $wasActive !== $isActiveNow) {
+                PlatformAuditLog::create([
+                    'super_admin_id' => $superAdmin->id,
+                    'action' => $isActiveNow ? 'reactivate_tenant_user' : 'deactivate_tenant_user',
+                    'tenant_id' => $tenantId,
+                    'ip_address' => $request->ip(),
+                    'user_agent' => $request->userAgent(),
+                    'created_at' => now(),
+                ]);
             }
 
             PlatformAuditLog::create([
@@ -69,6 +95,14 @@ class PlatformTenantStaffService
                 'password' => Hash::make($newPassword),
             ]);
             $user->tokens()->delete();
+
+            if (config('session.driver') === 'database') {
+                $sessionTable = config('session.table', 'sessions');
+                $connection = config('session.connection') ?: $user->getConnectionName();
+                if (Schema::connection($connection)->hasTable($sessionTable)) {
+                    DB::connection($connection)->table($sessionTable)->where('user_id', $user->id)->delete();
+                }
+            }
         });
 
         PlatformAuditLog::create([

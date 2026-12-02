@@ -3,13 +3,17 @@
 namespace Tests\Feature;
 
 use App\Models\Drug;
+use App\Models\Tenant;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class DrugSearchTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected Tenant $tenant;
 
     protected Drug $drugPanadol;
 
@@ -20,6 +24,11 @@ class DrugSearchTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        $tenantId = 'drug-search-'.Str::lower(Str::random(6));
+        $this->tenant = Tenant::create(['id' => $tenantId]);
+        $this->tenant->domains()->create(['domain' => $tenantId.'.test']);
+        tenancy()->initialize($this->tenant);
 
         // 1. Seed dedicated test drugs
         $this->drugPanadol = Drug::create([
@@ -55,17 +64,35 @@ class DrugSearchTest extends TestCase
             'barcode' => '6227777888899',
         ]);
 
-        // Commit transaction to flush MySQL InnoDB Full-Text cache to inverted index
-        DB::commit();
+        // Commit transaction if active to flush MySQL InnoDB Full-Text cache to inverted index
+        if (DB::transactionLevel() > 0) {
+            DB::commit();
+        }
     }
 
     protected function tearDown(): void
     {
-        Drug::whereIn('id', [
-            $this->drugPanadol->id,
-            $this->drugAugmentin->id,
-            $this->drugConcor->id,
-        ])->delete();
+        if (function_exists('tenancy') && tenancy()->initialized) {
+            try {
+                Drug::whereIn('id', [
+                    $this->drugPanadol->id,
+                    $this->drugAugmentin->id,
+                    $this->drugConcor->id,
+                ])->delete();
+            } catch (\Throwable) {
+                // Ignore cleanup error if table already dropped
+            }
+
+            tenancy()->end();
+        }
+
+        if (isset($this->tenant)) {
+            try {
+                $this->tenant->delete();
+            } catch (\Throwable) {
+                // Ignore cleanup error if DB already dropped
+            }
+        }
 
         parent::tearDown();
     }

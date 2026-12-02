@@ -6,6 +6,7 @@ use App\Models\Branch;
 use App\Models\PlatformAuditLog;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Support\SqlLikeSanitizer;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -20,12 +21,12 @@ class PlatformTenantService
         $query = Tenant::query()->with(['domains']);
 
         if (! empty($filters['search'])) {
-            $search = trim($filters['search']);
-            $query->where(function ($q) use ($search) {
-                $q->where('id', 'LIKE', "%{$search}%")
-                    ->orWhere('data->clinic_name', 'LIKE', "%{$search}%")
-                    ->orWhereHas('domains', function ($domainQuery) use ($search) {
-                        $domainQuery->where('domain', 'LIKE', "%{$search}%");
+            $likeSearch = SqlLikeSanitizer::contains(trim((string) $filters['search']));
+            $query->where(function ($q) use ($likeSearch) {
+                $q->where('id', 'LIKE', $likeSearch)
+                    ->orWhere('data->clinic_name', 'LIKE', $likeSearch)
+                    ->orWhereHas('domains', function ($domainQuery) use ($likeSearch) {
+                        $domainQuery->where('domain', 'LIKE', $likeSearch);
                     });
             });
         }

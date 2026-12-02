@@ -23,6 +23,8 @@ class DoctorDrugController extends Controller
      */
     public function search(SearchDrugRequest $request, DrugSearchService $searchService): AnonymousResourceCollection
     {
+        $this->authorize('viewAny', DoctorDrug::class);
+
         $results = $searchService->search(
             $request->input('query'),
             $request->user(),

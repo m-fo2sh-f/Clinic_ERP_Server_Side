@@ -6,6 +6,7 @@ namespace App\Services\Clinic\Medications;
 
 use App\Models\DoctorDrug;
 use App\Models\User;
+use App\Support\SqlLikeSanitizer;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
 
@@ -21,10 +22,10 @@ class DoctorDrugCatalogService
         $query = DoctorDrug::forDoctor($doctor->id);
 
         if (! empty($filters['search'])) {
-            $term = trim((string) $filters['search']);
-            $query->where(function ($q) use ($term): void {
-                $q->where('trade_name', 'LIKE', "%{$term}%")
-                    ->orWhere('active_ingredient', 'LIKE', "%{$term}%");
+            $likeTerm = SqlLikeSanitizer::contains(trim((string) $filters['search']));
+            $query->where(function ($q) use ($likeTerm): void {
+                $q->where('trade_name', 'LIKE', $likeTerm)
+                    ->orWhere('active_ingredient', 'LIKE', $likeTerm);
             });
         }
 

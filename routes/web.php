@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Middleware\PreventAccessFromTenantDomains;
 use Illuminate\Support\Facades\Route;
 
 foreach (config('tenancy.central_domains') as $domain) {
@@ -12,5 +13,7 @@ foreach (config('tenancy.central_domains') as $domain) {
     });
 }
 
-// Global fallback for direct IP/local testing
-require __DIR__.'/platform.php';
+// Global fallback for direct IP/local testing (strictly blocked from tenant domains)
+Route::middleware(PreventAccessFromTenantDomains::class)->group(function () {
+    require __DIR__.'/platform.php';
+});

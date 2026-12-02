@@ -69,6 +69,7 @@ class LiveQueueController extends Controller
 
         $queueItem = LiveQueue::findOrFail($id);
         $this->authorizeBranchAccess($request->user(), $queueItem->branch_id);
+        $this->authorize('update', $queueItem);
 
         $queue = $this->liveQueueService->updateStatus($id, $request->status);
 
@@ -82,6 +83,7 @@ class LiveQueueController extends Controller
     {
         $queueItem = LiveQueue::findOrFail($id);
         $this->authorizeBranchAccess($request->user(), $queueItem->branch_id);
+        $this->authorize('delete', $queueItem);
 
         $this->liveQueueService->destroyQueueItem($id);
 
@@ -226,6 +228,7 @@ class LiveQueueController extends Controller
     {
         $queueItem = LiveQueue::findOrFail($id);
         $this->authorizeBranchAccess($request->user(), $queueItem->branch_id);
+        $this->authorize('cancel', $queueItem);
 
         $cancelled = $this->liveQueueService->cancelQueueItem($id);
 

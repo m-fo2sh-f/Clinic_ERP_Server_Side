@@ -72,8 +72,9 @@ class AppointmentController extends Controller
     {
         $existing = Appointment::findOrFail($id);
         $this->authorizeBranchAccess($request->user(), $existing->branch_id);
+        $this->authorize('update', $existing);
 
-        if ($request->has('branch_id') && $request->branch_id !== $existing->branch_id) {
+        if ($request->has('branch_id') && (string) $request->branch_id !== (string) $existing->branch_id) {
             $this->authorizeBranchAccess($request->user(), $request->branch_id);
         }
 
@@ -91,6 +92,7 @@ class AppointmentController extends Controller
     {
         $existing = Appointment::findOrFail($id);
         $this->authorizeBranchAccess($request->user(), $existing->branch_id);
+        $this->authorize('delete', $existing);
 
         $this->appointmentService->destroyAppointment($id);
 

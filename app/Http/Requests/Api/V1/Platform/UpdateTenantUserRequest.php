@@ -28,8 +28,9 @@ class UpdateTenantUserRequest extends FormRequest
         return [
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255'],
+            'is_active' => ['sometimes', 'boolean'],
             'roles' => ['required', 'array', 'min:1'],
-            'roles.*' => ['required', 'string'],
+            'roles.*' => ['required', 'string', 'in:clinic_owner,doctor,receptionist'],
             'branch_ids' => ['required', 'array', 'min:1'],
             'branch_ids.*' => ['required'],
         ];

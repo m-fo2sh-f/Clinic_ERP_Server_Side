@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Branch;
 use App\Models\User;
 use Illuminate\Foundation\Auth\Access\AuthorizesRequests;
 
@@ -16,6 +17,10 @@ abstract class Controller
     {
         if (! $user) {
             abort(401, 'Unauthenticated.');
+        }
+
+        if (! Branch::whereKey($branchId)->exists()) {
+            abort(404, 'Branch not found.');
         }
 
         if ($user->hasRole('clinic_owner')) {

@@ -34,14 +34,14 @@ trait BelongsToDoctor
     /**
      * Scope a query to only include records belonging to a specific doctor.
      */
-    public function scopeForDoctor(Builder $query, ?string $doctorId = null): Builder
+    public function scopeForDoctor(Builder $query, int|string|null $doctorId = null): Builder
     {
         $id = $doctorId ?? Auth::id();
 
-        if ($id) {
-            return $query->where($this->getTable().'.doctor_id', $id);
+        if ($id === null || trim((string) $id) === '') {
+            return $query->whereRaw('1 = 0');
         }
 
-        return $query;
+        return $query->where($this->getTable().'.doctor_id', $id);
     }
 }

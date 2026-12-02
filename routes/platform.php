@@ -19,10 +19,10 @@ use Illuminate\Support\Facades\Route;
 Route::get('/sanctum/csrf-cookie', fn () => response()->noContent());
 
 Route::prefix('api/v1')->group(function () {
-    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
+    Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:login');
     Route::get('/sanctum/csrf-cookie', fn () => response()->noContent());
 
-    Route::middleware('auth:sanctum')->group(function () {
+    Route::middleware(['auth:sanctum', 'active.user'])->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::patch('/profile/locale', [ProfileLocaleController::class, 'update']);
@@ -31,7 +31,7 @@ Route::prefix('api/v1')->group(function () {
 
 // 🔒 Central Platform Protected Routes (Super Admin Only)
 Route::prefix('api/v1/platform')
-    ->middleware(['auth:sanctum', 'platform.admin'])
+    ->middleware(['auth:sanctum', 'active.user', 'platform.admin'])
     ->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::post('/logout', [AuthController::class, 'logout']);

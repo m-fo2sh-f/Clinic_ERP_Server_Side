@@ -101,21 +101,59 @@ class PrescriptionTemplateController extends Controller
     /**
      * Serve a prescription template image safely without CORS issues.
      */
-    public function serveImage(string $filename): BinaryFileResponse
+    public function serveImage(Request $request, string $filename): BinaryFileResponse
     {
         $fullPath = $this->templateService->getImagePath($filename);
         $detectedMime = mime_content_type($fullPath) ?: 'image/png';
         $allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
         $mime = in_array($detectedMime, $allowedMimes, true) ? $detectedMime : 'image/png';
 
-        return response()->file($fullPath, [
+        $origin = $request->headers->get('Origin');
+        $originAllowed = $this->isOriginAllowed($origin);
+
+        $headers = [
             'Content-Type' => $mime,
-            'Access-Control-Allow-Origin' => '*',
             'Cache-Control' => 'public, max-age=86400',
             'X-Content-Type-Options' => 'nosniff',
             'Content-Security-Policy' => "default-src 'none'; sandbox",
             'Content-Disposition' => 'inline; filename="'.basename($fullPath).'"',
-        ]);
+            'Vary' => 'Origin',
+            'Cross-Origin-Resource-Policy' => ($origin === null || $origin === '' || $originAllowed)
+                ? 'cross-origin'
+                : 'same-origin',
+        ];
+
+        if ($originAllowed && $origin !== null) {
+            $headers['Access-Control-Allow-Origin'] = $origin;
+        }
+
+        return response()->file($fullPath, $headers);
+    }
+
+    /**
+     * Check whether the given Origin header matches configured CORS rules.
+     */
+    protected function isOriginAllowed(?string $origin): bool
+    {
+        if (! is_string($origin) || $origin === '') {
+            return false;
+        }
+
+        $allowedOrigins = config('cors.allowed_origins', []);
+        if (is_array($allowedOrigins) && (in_array('*', $allowedOrigins, true) || in_array($origin, $allowedOrigins, true))) {
+            return true;
+        }
+
+        $patterns = config('cors.allowed_origins_patterns', []);
+        if (is_array($patterns)) {
+            foreach ($patterns as $pattern) {
+                if (is_string($pattern) && $pattern !== '' && @preg_match($pattern, $origin) === 1) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

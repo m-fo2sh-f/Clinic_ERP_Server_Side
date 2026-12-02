@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Clinic\Encounter;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Encounter\CompleteEncounterRequest;
 use App\Http\Requests\Api\V1\Encounter\QuickStartEncounterRequest;
+use App\Http\Resources\Api\V1\Billing\InvoiceResource;
 use App\Http\Resources\Api\V1\Encounter\EncounterResource;
 use App\Models\Encounter;
 use App\Services\Clinic\Encounter\EncounterService;
@@ -25,7 +26,7 @@ class EncounterController extends Controller
      */
     public function quickStart(QuickStartEncounterRequest $request): JsonResponse
     {
-        $doctorId = (int) $request->user()->id;
+        $doctorId = $request->user()->id;
         $branchId = (string) $request->input('branch_id');
 
         $this->authorizeBranchAccess($request->user(), $branchId);
@@ -53,10 +54,11 @@ class EncounterController extends Controller
      */
     public function complete(CompleteEncounterRequest $request, string $id): JsonResponse
     {
-        $doctorId = (int) $request->user()->id;
+        $doctorId = $request->user()->id;
 
         $encounter = Encounter::findOrFail($id);
         $this->authorizeBranchAccess($request->user(), $encounter->branch_id);
+        $this->authorize('complete', $encounter);
 
         try {
             $result = $this->encounterService->completeEncounter($id, $request->validated(), $doctorId);
@@ -74,21 +76,15 @@ class EncounterController extends Controller
                         'follow_up_date' => $result['prescription']->follow_up_date,
                         'items' => $result['prescription']->items,
                     ] : null,
-                    'invoice' => $result['invoice'] ? [
-                        'id' => $result['invoice']->id,
-                        'invoice_number' => $result['invoice']->invoice_number,
-                        'subtotal' => (float) $result['invoice']->subtotal,
-                        'discount' => (float) $result['invoice']->discount,
-                        'total' => (float) $result['invoice']->total,
-                        'payment_status' => $result['invoice']->payment_status?->value ?? $result['invoice']->payment_status,
-                        'paid_at' => $result['invoice']->paid_at,
-                        'items' => $result['invoice']->items,
-                        'payments' => $result['invoice']->payments,
-                    ] : null,
+                    'invoice' => $result['invoice'] ? new InvoiceResource($result['invoice']) : null,
                 ],
             ], 200);
         } catch (\InvalidArgumentException $e) {
-            $code = $e->getCode() === 409 ? 409 : 422;
+            $code = match ((int) $e->getCode()) {
+                409 => 409,
+                403 => 403,
+                default => 422,
+            };
 
             return response()->json([
                 'status' => 'error',
@@ -109,7 +105,7 @@ class EncounterController extends Controller
 
         $this->authorizeBranchAccess($request->user(), $branchId);
 
-        $doctorId = $request->user()->hasRole('doctor') ? (int) $request->user()->id : null;
+        $doctorId = $request->user()->hasRole('doctor') ? $request->user()->id : null;
         $summary = $this->encounterService->getTodaySummary($branchId, $doctorId);
 
         return response()->json([
@@ -129,10 +125,11 @@ class EncounterController extends Controller
      */
     public function show(Request $request, string $id): JsonResponse
     {
-        $encounter = Encounter::with(['patient', 'branch', 'doctor', 'prescription.items', 'invoice.items', 'invoice.payments'])
+        $encounter = Encounter::with(['patient', 'branch', 'doctor', 'prescription.items', 'invoice.items.service', 'invoice.payments.cashier'])
             ->findOrFail($id);
 
         $this->authorizeBranchAccess($request->user(), $encounter->branch_id);
+        $this->authorize('view', $encounter);
 
         return response()->json([
             'status' => 'success',
@@ -157,7 +154,7 @@ class EncounterController extends Controller
 
         $this->authorizeBranchAccess($request->user(), $branchId);
 
-        $doctorId = (int) $request->user()->id;
+        $doctorId = $request->user()->id;
         $encounter = $this->encounterService->getActiveEncounterForDoctor($doctorId, $branchId);
 
         return response()->json([
@@ -172,10 +169,11 @@ class EncounterController extends Controller
      */
     public function abandon(Request $request, string $id): JsonResponse
     {
-        $doctorId = (int) $request->user()->id;
+        $doctorId = $request->user()->id;
 
         $encounter = Encounter::findOrFail($id);
         $this->authorizeBranchAccess($request->user(), $encounter->branch_id);
+        $this->authorize('abandon', $encounter);
 
         try {
             $abandoned = $this->encounterService->abandonEncounter($id, $doctorId);

@@ -15,6 +15,7 @@ class ClinicSetting extends Model
         'doctor_id',
         'queue_strategy',
         'avg_appointment_duration',
+        'follow_up_window_days',
         'vitals_config',
         'prescription_template',
     ];
@@ -25,6 +26,7 @@ class ClinicSetting extends Model
             'vitals_config' => 'array',
             'prescription_template' => 'array',
             'avg_appointment_duration' => 'integer',
+            'follow_up_window_days' => 'integer',
         ];
     }
 

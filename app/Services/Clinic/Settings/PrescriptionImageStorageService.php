@@ -38,6 +38,12 @@ class PrescriptionImageStorageService
             throw new \InvalidArgumentException("Image format [{$imageInfo['mime']}] is not permitted. Only JPG, PNG, and WebP are allowed.");
         }
 
+        $width = (int) ($imageInfo[0] ?? 0);
+        $height = (int) ($imageInfo[1] ?? 0);
+        if ($width < 300 || $height < 300 || $width > 4500 || $height > 4500) {
+            throw new \InvalidArgumentException('Image dimensions must be between 300x300 and 4500x4500 pixels.');
+        }
+
         // Derive trusted extension strictly from verified magic MIME type
         $extension = match ($imageInfo['mime']) {
             'image/jpeg' => 'jpg',
@@ -47,6 +53,36 @@ class PrescriptionImageStorageService
         };
 
         $filename = Str::uuid()->toString().'.'.$extension;
+        $relativeDirectory = $this->buildRelativeDirectory($safeTenantId, $branchId, $subFolder);
+
+        return Storage::disk($this->disk)->putFileAs($relativeDirectory, $file, $filename);
+    }
+
+    /**
+     * Purge any stale files in the isolated doctor/branch template folder except the active file.
+     */
+    public function purgeStaleFiles(string $keepPath, string $tenantId, ?string $branchId = null, ?string $subFolder = null): void
+    {
+        $safeTenantId = preg_replace('/[^a-zA-Z0-9_\-]/', '', $tenantId);
+        if (empty($safeTenantId)) {
+            return;
+        }
+
+        $relativeDirectory = $this->buildRelativeDirectory($safeTenantId, $branchId, $subFolder);
+        $existingFiles = Storage::disk($this->disk)->files($relativeDirectory);
+
+        foreach ($existingFiles as $existingFile) {
+            if ($existingFile !== $keepPath) {
+                Storage::disk($this->disk)->delete($existingFile);
+            }
+        }
+    }
+
+    /**
+     * Build the sanitized relative storage directory path for a tenant/branch/subfolder.
+     */
+    protected function buildRelativeDirectory(string $safeTenantId, ?string $branchId = null, ?string $subFolder = null): string
+    {
         $relativeDirectory = "tenants/{$safeTenantId}/templates";
 
         if ($branchId) {
@@ -59,13 +95,7 @@ class PrescriptionImageStorageService
             $relativeDirectory .= "/{$safeSubFolder}";
         }
 
-        // 3. Strict 1-image-per-doctor rule: purge any existing files in this specific directory
-        $existingFiles = Storage::disk($this->disk)->files($relativeDirectory);
-        foreach ($existingFiles as $existingFile) {
-            Storage::disk($this->disk)->delete($existingFile);
-        }
-
-        return Storage::disk($this->disk)->putFileAs($relativeDirectory, $file, $filename);
+        return $relativeDirectory;
     }
 
     /**

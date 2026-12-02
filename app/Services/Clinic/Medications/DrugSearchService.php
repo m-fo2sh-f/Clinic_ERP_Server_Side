@@ -7,6 +7,7 @@ namespace App\Services\Clinic\Medications;
 use App\Models\CentralDrug;
 use App\Models\DoctorDrug;
 use App\Models\User;
+use App\Support\SqlLikeSanitizer;
 use Illuminate\Support\Collection;
 
 class DrugSearchService
@@ -26,13 +27,16 @@ class DrugSearchService
         $doctorQuery = DoctorDrug::forDoctor($doctor->id);
 
         if ($term !== '') {
+            $prefixLike = SqlLikeSanitizer::prefix($term);
+            $containsLike = SqlLikeSanitizer::contains($term);
+
             $doctorMatches = $doctorQuery
-                ->where(function ($q) use ($term): void {
-                    $q->where('trade_name', 'LIKE', "{$term}%")
-                        ->orWhere('trade_name', 'LIKE', "%{$term}%")
-                        ->orWhere('active_ingredient', 'LIKE', "%{$term}%");
+                ->where(function ($q) use ($prefixLike, $containsLike): void {
+                    $q->where('trade_name', 'LIKE', $prefixLike)
+                        ->orWhere('trade_name', 'LIKE', $containsLike)
+                        ->orWhere('active_ingredient', 'LIKE', $containsLike);
                 })
-                ->orderByRaw('CASE WHEN trade_name LIKE ? THEN 1 WHEN trade_name LIKE ? THEN 2 ELSE 3 END', ["{$term}%", "%{$term}%"])
+                ->orderByRaw('CASE WHEN trade_name LIKE ? THEN 1 WHEN trade_name LIKE ? THEN 2 ELSE 3 END', [$prefixLike, $containsLike])
                 ->orderByDesc('usage_count')
                 ->limit(min(10, $limit))
                 ->get();

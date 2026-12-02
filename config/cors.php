@@ -15,21 +15,31 @@ return [
     |
     */
 
-    'paths' => ['api/*', 'sanctum/csrf-cookie'],
+    'paths' => ['api/*', 'sanctum/csrf-cookie', 'broadcasting/auth'],
 
-    'allowed_methods' => ['*'],
+    'allowed_methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 
-    'allowed_origins' => [''],
+    'allowed_origins' => array_values(array_filter(explode(',', (string) env('CORS_ALLOWED_ORIGINS', '')))),
 
     'allowed_origins_patterns' => [
-        '#^https?://(.*\.)?localhost(:[0-9]+)?$#',
-        '#^https?://localhost(:[0-9]+)?$#',
+        '#^https?://([a-z0-9-]+\.)?localhost(:[0-9]+)?$#i',
         '#^https?://127\.0\.0\.1(:[0-9]+)?$#',
-        '#^https?://(.*\.)?my-saas\.test(:[0-9]+)?$#',
-        '#^https?://(.*\.)?'.preg_quote(env('APP_DOMAIN', 'my-saas.com'), '#').'(:[0-9]+)?$#',
+        '#^https?://([a-z0-9-]+\.)?my-saas\.test(:[0-9]+)?$#i',
+        '#^https?://([a-z0-9-]+\.)?'.preg_quote(env('APP_DOMAIN', 'my-saas.com'), '#').'(:[0-9]+)?$#i',
     ],
 
-    'allowed_headers' => ['*'],
+    'allowed_headers' => [
+        'Accept',
+        'Authorization',
+        'Content-Type',
+        'Origin',
+        'X-Requested-With',
+        'X-CSRF-TOKEN',
+        'X-XSRF-TOKEN',
+        'X-Branch-ID',
+        'Accept-Language',
+        'X-Socket-Id',
+    ],
 
     'exposed_headers' => [],
 

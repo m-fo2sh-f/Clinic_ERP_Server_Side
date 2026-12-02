@@ -15,7 +15,7 @@ class AddServiceItemRequest extends FormRequest
     {
         return [
             'service_id' => ['required', 'string', 'exists:services,id'],
-            'quantity' => ['nullable', 'integer', 'min:1'],
+            'quantity' => ['nullable', 'integer', 'min:1', 'max:50'],
         ];
     }
 

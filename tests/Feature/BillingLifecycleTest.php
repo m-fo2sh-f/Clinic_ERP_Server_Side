@@ -18,7 +18,7 @@ use App\Models\Tenant;
 use App\Models\User;
 use App\Services\Clinic\Appointment\AppointmentService;
 use App\Services\Clinic\Billing\BillingService;
-use App\Services\Clinic\ConsultationService;
+use App\Services\Clinic\Encounter\EncounterService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Str;
@@ -218,28 +218,26 @@ class BillingLifecycleTest extends TestCase
         $pending = $this->billingService->getPendingInvoices($this->branch->id);
         $this->assertCount(0, $pending, 'Invoice should NOT appear in pending list during examination');
 
-        // Complete consultation (simulates doctor completing the examination)
-        $consultationService = app(ConsultationService::class);
+        // Complete consultation via EncounterService (simulates doctor completing the examination)
+        $encounterService = app(EncounterService::class);
 
         $this->actingAs($this->doctor);
 
-        $consultationService->completeConsultation([
-            'live_queue_id' => $queueItem->id,
-            'appointment_id' => $appointment->id,
-            'patient_id' => $this->patient->id,
+        $encounter = $encounterService->startEncounterFromQueue($queueItem, $this->doctor->id);
+        $queueItem->update(['encounter_id' => $encounter->id]);
+
+        $encounterService->completeEncounter($encounter->id, [
             'chief_complaint' => 'ألم في الصدر',
-            'diagnoses' => [['code' => 'I20', 'name' => 'Angina Pectoris']],
-            'examination_findings' => 'Normal heart sounds, no murmurs',
-            'vitals' => ['bp' => '120/80', 'pulse' => '72', 'temp' => '37.0'],
+            'diagnosis' => [['code' => 'I20', 'description' => 'Angina Pectoris']],
+            'clinical_examination' => 'Normal heart sounds, no murmurs',
+            'vitals' => ['blood_pressure' => '120/80', 'pulse' => '72', 'temperature' => '37.0'],
             'medications' => [
                 [
-                    'name' => 'Aspirin',
-                    'dosage' => '100mg',
-                    'frequency' => 'Once daily',
-                    'duration' => '30 days',
+                    'drug_name' => 'Aspirin',
+                    'dosage' => '100mg Once daily for 30 days',
                 ],
             ],
-        ]);
+        ], $this->doctor->id);
 
         // Assert appointment is now pending_payment
         $freshAppointment = $appointment->fresh();
@@ -359,5 +357,22 @@ class BillingLifecycleTest extends TestCase
         // Assert invoice appears in pending list
         $pending = $this->billingService->getPendingInvoices($this->branch->id);
         $this->assertCount(1, $pending);
+    }
+
+    protected function tearDown(): void
+    {
+        if (function_exists('tenancy') && tenancy()->initialized) {
+            tenancy()->end();
+        }
+
+        if (isset($this->tenant)) {
+            try {
+                $this->tenant->delete();
+            } catch (\Throwable) {
+                // Ignore cleanup error if DB already dropped
+            }
+        }
+
+        parent::tearDown();
     }
 }

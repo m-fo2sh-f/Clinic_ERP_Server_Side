@@ -11,12 +11,15 @@ use App\Events\InvoicePaid;
 use App\Events\InvoiceReadyForPayment;
 use App\Models\Appointment;
 use App\Models\BranchService;
+use App\Models\ClinicSetting;
 use App\Models\Encounter;
 use App\Models\Invoice;
 use App\Models\InvoiceItem;
 use App\Models\LiveQueue;
 use App\Models\Payment;
 use App\Models\Service;
+use App\Support\SqlLikeSanitizer;
+use BackedEnum;
 use Carbon\Carbon;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
@@ -26,7 +29,115 @@ use Illuminate\Support\Str;
 class BillingService
 {
     /**
-     * Create an initial unpaid invoice for a newly checked-in appointment.
+     * Resolve the default consultation service for the clinic.
+     */
+    protected function resolveDefaultConsultationService(): ?Service
+    {
+        return Service::where('code', 'CONSULTATION')->first()
+            ?? Service::where('code', 'GEN-01')->first()
+            ?? Service::first();
+    }
+
+    /**
+     * Resolve the branch-specific (or default) price for a service.
+     */
+    protected function resolveServicePrice(string $branchId, ?Service $service, float $fallback = 150.00): float
+    {
+        if (! $service) {
+            return $fallback;
+        }
+
+        $branchOverride = BranchService::where('branch_id', $branchId)
+            ->where('service_id', $service->id)
+            ->where('is_available', true)
+            ->value('price');
+
+        return $branchOverride !== null ? (float) $branchOverride : (float) $service->default_price;
+    }
+
+    /**
+     * Resolve consultation unit price, applying a one-time free follow-up within branch window days
+     * per completed, paid non-follow-up visit.
+     */
+    public function resolveConsultationUnitPrice(
+        string $branchId,
+        string $patientId,
+        ?string $visitType,
+        ?Service $consultationService = null
+    ): float {
+        $consultationService ??= $this->resolveDefaultConsultationService();
+        $fullPrice = $this->resolveServicePrice($branchId, $consultationService);
+
+        if ($visitType !== 'follow_up') {
+            return $fullPrice;
+        }
+
+        $settingDays = ClinicSetting::where('branch_id', $branchId)
+            ->orderByRaw('CASE WHEN doctor_id IS NULL THEN 0 ELSE 1 END')
+            ->value('follow_up_window_days');
+        $windowDays = $settingDays !== null ? (int) $settingDays : 14;
+
+        if ($windowDays <= 0) {
+            return $fullPrice;
+        }
+
+        $windowStart = now()->subDays($windowDays);
+
+        $lastPaidInvoice = Invoice::query()
+            ->where('branch_id', $branchId)
+            ->where('patient_id', $patientId)
+            ->where('payment_status', PaymentStatus::PAID->value)
+            ->where('total', '>', 0)
+            ->where(function ($q) use ($windowStart) {
+                $q->where('paid_at', '>=', $windowStart)
+                    ->orWhere(function ($q2) use ($windowStart) {
+                        $q2->whereNull('paid_at')->where('created_at', '>=', $windowStart);
+                    });
+            })
+            ->where(function ($q) {
+                $q->whereHas('encounter', function ($eq) {
+                    $eq->where('status', EncounterStatus::COMPLETED->value)
+                        ->where(fn ($tq) => $tq->whereNull('type')->orWhere('type', '!=', 'follow_up'))
+                        ->where(function ($aqWrap) {
+                            $aqWrap->whereNull('appointment_id')
+                                ->orWhereHas('appointment', fn ($aq) => $aq->where(fn ($atq) => $atq->whereNull('type')->orWhere('type', '!=', 'follow_up')));
+                        });
+                })->orWhereHas('appointment', function ($aq) {
+                    $aq->where('status', AppointmentStatus::COMPLETED->value)
+                        ->where(fn ($tq) => $tq->whereNull('type')->orWhere('type', '!=', 'follow_up'));
+                });
+            })
+            ->orderByRaw('COALESCE(paid_at, created_at) DESC')
+            ->orderByDesc('created_at')
+            ->first();
+
+        if (! $lastPaidInvoice) {
+            return $fullPrice;
+        }
+
+        $paidBaseline = $lastPaidInvoice->paid_at ?? $lastPaidInvoice->created_at;
+
+        $alreadyConsumedFreeFollowUp = Invoice::query()
+            ->where('branch_id', $branchId)
+            ->where('patient_id', $patientId)
+            ->where('id', '!=', $lastPaidInvoice->id)
+            ->where('created_at', '>=', $paidBaseline)
+            ->where('total', '<=', 0)
+            ->where(function ($vq) {
+                $vq->whereHas('encounter', fn ($eq) => $eq->where('type', 'follow_up'))
+                    ->orWhereHas('appointment', fn ($aq) => $aq->where('type', 'follow_up'));
+            })
+            ->exists();
+
+        if ($alreadyConsumedFreeFollowUp) {
+            return $fullPrice;
+        }
+
+        return 0.00;
+    }
+
+    /**
+     * Create an initial unpaid (or immediately paid zero-cost follow-up) invoice for a newly checked-in appointment.
      * Snapshots the base consultation fee at creation time.
      */
     public function createInvoiceForAppointment(Appointment $appointment): Invoice
@@ -34,23 +145,18 @@ class BillingService
         return DB::transaction(function () use ($appointment) {
             $existing = Invoice::where('appointment_id', $appointment->id)->first();
             if ($existing) {
-                return $existing->load(['items', 'patient', 'appointment']);
+                return $existing->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
             }
 
-            // Find consultation service
-            $consultationService = Service::where('code', 'CONSULTATION')->first()
-                ?? Service::where('code', 'GEN-01')->first()
-                ?? Service::first();
-
-            $unitPrice = 150.00;
-            if ($consultationService) {
-                $branchOverride = BranchService::where('branch_id', $appointment->branch_id)
-                    ->where('service_id', $consultationService->id)
-                    ->where('is_available', true)
-                    ->value('price');
-
-                $unitPrice = $branchOverride !== null ? (float) $branchOverride : (float) $consultationService->default_price;
-            }
+            $consultationService = $this->resolveDefaultConsultationService();
+            $visitType = $appointment->type instanceof BackedEnum ? $appointment->type->value : $appointment->type;
+            $unitPrice = $this->resolveConsultationUnitPrice(
+                (string) $appointment->branch_id,
+                (string) $appointment->patient_id,
+                $visitType !== null ? (string) $visitType : null,
+                $consultationService
+            );
+            $isZeroCost = ($unitPrice <= 0.0);
 
             $invoiceNumber = $this->generateInvoiceNumber();
 
@@ -62,7 +168,8 @@ class BillingService
                 'subtotal' => $unitPrice,
                 'discount' => 0.00,
                 'total' => $unitPrice,
-                'payment_status' => PaymentStatus::UNPAID->value,
+                'payment_status' => $isZeroCost ? PaymentStatus::PAID->value : PaymentStatus::UNPAID->value,
+                'paid_at' => $isZeroCost ? now() : null,
             ]);
 
             InvoiceItem::create([
@@ -74,7 +181,7 @@ class BillingService
                 'total' => $unitPrice,
             ]);
 
-            return $invoice->load(['items', 'patient', 'appointment']);
+            return $invoice->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
         });
     }
 
@@ -87,7 +194,7 @@ class BillingService
         return DB::transaction(function () use ($encounter, $serviceItems, $discount) {
             $existing = Invoice::where('encounter_id', $encounter->id)->first();
             if ($existing) {
-                return $existing->load(['items', 'patient', 'encounter']);
+                return $existing->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
             }
 
             // Check if there is an existing invoice for this appointment
@@ -96,7 +203,7 @@ class BillingService
                 if ($existing) {
                     $existing->update(['encounter_id' => $encounter->id]);
 
-                    return $existing->load(['items', 'patient', 'encounter']);
+                    return $existing->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
                 }
             }
 
@@ -126,11 +233,36 @@ class BillingService
                     }
                 }
                 if ($discount > 0) {
-                    $existing->update(['discount' => max(0.0, $discount)]);
+                    $existing->update(['discount' => max(0.0, round($discount, 2))]);
                     $existing->recalculateTotals();
                 }
 
-                return $existing->fresh(['items', 'patient', 'encounter']);
+                return $existing->fresh(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
+            }
+
+            $encounterType = $encounter->type instanceof BackedEnum ? $encounter->type->value : $encounter->type;
+            $visitType = $encounterType === 'follow_up' ? 'follow_up' : null;
+            if ($visitType === null && $encounter->appointment_id) {
+                $appointmentType = $encounter->relationLoaded('appointment')
+                    ? $encounter->appointment?->type
+                    : Appointment::where('id', $encounter->appointment_id)->value('type');
+                $appointmentTypeValue = $appointmentType instanceof BackedEnum ? $appointmentType->value : $appointmentType;
+                if ($appointmentTypeValue === 'follow_up') {
+                    $visitType = 'follow_up';
+                }
+            }
+
+            // Resolve consultation price BEFORE creating the invoice so follow-up lookup never inspects this record.
+            $consultationService = null;
+            $consultationUnitPrice = null;
+            if (empty($serviceItems)) {
+                $consultationService = $this->resolveDefaultConsultationService();
+                $consultationUnitPrice = $this->resolveConsultationUnitPrice(
+                    (string) $encounter->branch_id,
+                    (string) $encounter->patient_id,
+                    $visitType,
+                    $consultationService
+                );
             }
 
             $invoiceNumber = $this->generateInvoiceNumber();
@@ -142,7 +274,7 @@ class BillingService
                 'patient_id' => $encounter->patient_id,
                 'branch_id' => $encounter->branch_id,
                 'subtotal' => 0.00,
-                'discount' => max(0.0, $discount),
+                'discount' => 0.00,
                 'total' => 0.00,
                 'payment_status' => PaymentStatus::UNPAID->value,
             ]);
@@ -162,12 +294,7 @@ class BillingService
                         continue;
                     }
 
-                    $branchOverride = BranchService::where('branch_id', $encounter->branch_id)
-                        ->where('service_id', $service->id)
-                        ->where('is_available', true)
-                        ->value('price');
-
-                    $unitPrice = $branchOverride !== null ? (float) $branchOverride : (float) $service->default_price;
+                    $unitPrice = $this->resolveServicePrice((string) $encounter->branch_id, $service, (float) $service->default_price);
                     $itemTotal = round($unitPrice * $quantity, 2);
 
                     InvoiceItem::create([
@@ -182,19 +309,7 @@ class BillingService
                     $totalSubtotal += $itemTotal;
                 }
             } else {
-                // Default consultation service snapshot
-                $consultationService = Service::whereIn('code', ['CONSULTATION', 'GEN-01'])->first()
-                    ?? Service::first();
-
-                $unitPrice = 150.00;
-                if ($consultationService) {
-                    $branchOverride = BranchService::where('branch_id', $encounter->branch_id)
-                        ->where('service_id', $consultationService->id)
-                        ->where('is_available', true)
-                        ->value('price');
-
-                    $unitPrice = $branchOverride !== null ? (float) $branchOverride : (float) $consultationService->default_price;
-                }
+                $unitPrice = $consultationUnitPrice ?? 150.00;
 
                 InvoiceItem::create([
                     'invoice_id' => $invoice->id,
@@ -208,17 +323,19 @@ class BillingService
                 $totalSubtotal = $unitPrice;
             }
 
-            $totalFinal = max(0.0, round($totalSubtotal - max(0.0, $discount), 2));
+            $cappedDiscount = min($totalSubtotal, max(0.0, round($discount, 2)));
+            $totalFinal = max(0.0, round($totalSubtotal - $cappedDiscount, 2));
             $isZeroCost = ($totalFinal <= 0.0);
 
             $invoice->update([
                 'subtotal' => $totalSubtotal,
+                'discount' => $cappedDiscount,
                 'total' => $totalFinal,
                 'payment_status' => $isZeroCost ? PaymentStatus::PAID->value : PaymentStatus::UNPAID->value,
                 'paid_at' => $isZeroCost ? now() : null,
             ]);
 
-            return $invoice->load(['items', 'patient', 'encounter']);
+            return $invoice->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
         });
     }
 
@@ -275,7 +392,7 @@ class BillingService
                 });
             }
 
-            return $invoice->fresh(['items', 'patient', 'payments', 'appointment']);
+            return $invoice->fresh(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
         });
     }
 
@@ -300,7 +417,7 @@ class BillingService
 
             $invoice->recalculateTotals();
 
-            return $invoice->fresh(['items', 'patient', 'payments', 'appointment']);
+            return $invoice->fresh(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
         });
     }
 
@@ -310,7 +427,7 @@ class BillingService
      *
      * @param  array  $paymentsData  [['method' => 'cash', 'amount' => 100], ['method' => 'visa', 'amount' => 50, 'transaction_reference' => '...']]
      */
-    public function processPayment(string $invoiceId, array $paymentsData, ?int $cashierId = null): Invoice
+    public function processPayment(string $invoiceId, array $paymentsData, int|string|null $cashierId = null): Invoice
     {
         return DB::transaction(function () use ($invoiceId, $paymentsData, $cashierId) {
             $invoice = Invoice::lockForUpdate()->with(['appointment', 'patient'])->findOrFail($invoiceId);
@@ -407,7 +524,7 @@ class BillingService
                 }
             });
 
-            return $invoice->fresh(['items', 'payments.cashier', 'patient', 'appointment.doctor']);
+            return $invoice->fresh(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
         });
     }
 
@@ -471,7 +588,7 @@ class BillingService
                             });
                     });
             })
-            ->with(['patient', 'appointment.doctor', 'encounter.doctor', 'items'])
+            ->with(['patient', 'appointment.doctor', 'encounter.doctor', 'items.service', 'payments.cashier', 'branch'])
             ->orderByDesc('created_at')
             ->get();
     }
@@ -503,8 +620,16 @@ class BillingService
             ->first();
 
         if ($existing) {
-            return $existing->load(['items', 'patient', 'appointment.doctor', 'encounter.doctor']);
+            return $existing->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
         }
+
+        $consultationService = $this->resolveDefaultConsultationService();
+        $unitPrice = $this->resolveConsultationUnitPrice(
+            (string) $queueItem->branch_id,
+            (string) $queueItem->patient_id,
+            null,
+            $consultationService
+        );
 
         $invoiceNumber = $this->generateInvoiceNumber();
         $invoice = Invoice::create([
@@ -517,20 +642,6 @@ class BillingService
             'payment_status' => PaymentStatus::UNPAID->value,
         ]);
 
-        // Default consultation service snapshot
-        $consultationService = Service::whereIn('code', ['CONSULTATION', 'GEN-01'])->first()
-            ?? Service::first();
-
-        $unitPrice = 150.00;
-        if ($consultationService) {
-            $branchOverride = BranchService::where('branch_id', $queueItem->branch_id)
-                ->where('service_id', $consultationService->id)
-                ->where('is_available', true)
-                ->value('price');
-
-            $unitPrice = $branchOverride !== null ? (float) $branchOverride : (float) $consultationService->default_price;
-        }
-
         InvoiceItem::create([
             'invoice_id' => $invoice->id,
             'service_id' => $consultationService?->id,
@@ -540,7 +651,7 @@ class BillingService
             'total' => $unitPrice,
         ]);
 
-        return $invoice->recalculateTotals()->load(['items', 'patient', 'appointment.doctor', 'encounter.doctor']);
+        return $invoice->recalculateTotals()->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']);
     }
 
     /**
@@ -549,7 +660,7 @@ class BillingService
     public function getInvoicesPaginated(string $branchId, array $filters = []): LengthAwarePaginator
     {
         $query = Invoice::where('branch_id', $branchId)
-            ->with(['patient', 'appointment.doctor', 'items', 'payments.cashier']);
+            ->with(['patient', 'appointment.doctor', 'encounter.doctor', 'items.service', 'payments.cashier', 'branch']);
 
         if (! empty($filters['status'])) {
             $query->where('payment_status', $filters['status']);
@@ -562,10 +673,10 @@ class BillingService
         }
 
         if (! empty($filters['search'])) {
-            $search = $filters['search'];
-            $query->where(function ($q) use ($search) {
-                $q->where('invoice_number', 'like', "%{$search}%")
-                    ->orWhereHas('patient', fn ($pq) => $pq->where('name', 'like', "%{$search}%")->orWhere('phone', 'like', "%{$search}%"));
+            $likeSearch = SqlLikeSanitizer::contains((string) $filters['search']);
+            $query->where(function ($q) use ($likeSearch) {
+                $q->where('invoice_number', 'like', $likeSearch)
+                    ->orWhereHas('patient', fn ($pq) => $pq->where('name', 'like', $likeSearch)->orWhere('phone', 'like', $likeSearch));
             });
         }
 

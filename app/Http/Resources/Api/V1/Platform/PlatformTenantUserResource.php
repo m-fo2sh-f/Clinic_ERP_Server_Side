@@ -27,6 +27,7 @@ class PlatformTenantUserResource extends JsonResource
             'id' => $this->id,
             'name' => $this->name,
             'email' => $this->email,
+            'is_active' => (bool) ($this->is_active ?? true),
             'roles' => $this->tenant_roles ?? [],
             'branches' => $this->tenant_branches ?? [],
             'branch_ids' => $this->tenant_branch_ids ?? [],

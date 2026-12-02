@@ -223,7 +223,7 @@ class PlatformSuperAdminTest extends TestCase
     }
 
     /** @test */
-    public function test_impersonation_generates_temporary_token_and_creates_audit_record(): void
+    public function test_impersonation_generates_single_use_code_and_exchanges_for_session(): void
     {
         $response = $this->withHeader('Authorization', 'Bearer '.$this->superAdminToken)
             ->postJson('/api/v1/platform/tenants/'.$this->tenant1->id.'/impersonate');
@@ -233,7 +233,7 @@ class PlatformSuperAdminTest extends TestCase
             'status',
             'message',
             'data' => [
-                'token',
+                'code',
                 'tenant_id',
                 'domain',
                 'redirect_url',
@@ -243,8 +243,9 @@ class PlatformSuperAdminTest extends TestCase
         ]);
 
         $responseData = $response->json('data');
-        $this->assertNotEmpty($responseData['token']);
-        $this->assertStringContainsString('impersonation_token=', $responseData['redirect_url']);
+        $this->assertArrayNotHasKey('token', $responseData);
+        $this->assertNotEmpty($responseData['code']);
+        $this->assertStringContainsString('impersonation_code=', $responseData['redirect_url']);
         $this->assertEquals($this->clinicOwner->id, $responseData['impersonated_user']['id']);
 
         // Verify audit log
@@ -261,6 +262,21 @@ class PlatformSuperAdminTest extends TestCase
 
         $this->assertNotNull($auditLog);
         $this->assertEquals($this->superAdmin->id, $auditLog->super_admin_id);
+
+        // Single-use exchange establishes tenant session & rejects replay
+        $domain = $responseData['domain'];
+        $this->app['auth']->forgetGuards();
+        $exchangeRes = $this->postJson("http://{$domain}/api/v1/impersonation/exchange", [
+            'code' => $responseData['code'],
+        ])->assertOk();
+        $this->assertEquals($this->clinicOwner->id, $exchangeRes->json('user.id'));
+        $this->assertArrayNotHasKey('token', $exchangeRes->json());
+
+        // Replay must fail with 401 INVALID_IMPERSONATION_CODE
+        $this->app['auth']->forgetGuards();
+        $this->postJson("http://{$domain}/api/v1/impersonation/exchange", [
+            'code' => $responseData['code'],
+        ])->assertStatus(401)->assertJsonPath('code', 'INVALID_IMPERSONATION_CODE');
     }
 
     /** @test */
@@ -292,17 +308,31 @@ class PlatformSuperAdminTest extends TestCase
             ],
         ]);
 
-        // 3. POST /api/v1/platform/logout
-        $resPlatformLogout = $this->withHeader('Authorization', 'Bearer '.$this->superAdminToken)
+        // 3. POST /api/v1/platform/logout (dedicated token so revocation is isolated & verified)
+        $platformLogoutToken = $this->superAdmin->createToken('platform-logout-token', ['platform'])->plainTextToken;
+        $this->app['auth']->forgetGuards();
+        $resPlatformLogout = $this->withHeader('Authorization', 'Bearer '.$platformLogoutToken)
             ->postJson('/api/v1/platform/logout');
 
         $resPlatformLogout->assertStatus(200);
 
-        // 4. POST /api/v1/logout
-        $resGlobalLogout = $this->withHeader('Authorization', 'Bearer '.$this->superAdminToken)
+        $this->app['auth']->forgetGuards();
+        $this->withHeader('Authorization', 'Bearer '.$platformLogoutToken)
+            ->getJson('/api/v1/platform/me')
+            ->assertStatus(401);
+
+        // 4. POST /api/v1/logout (dedicated token so revocation is isolated & verified)
+        $globalLogoutToken = $this->superAdmin->createToken('global-logout-token', ['platform'])->plainTextToken;
+        $this->app['auth']->forgetGuards();
+        $resGlobalLogout = $this->withHeader('Authorization', 'Bearer '.$globalLogoutToken)
             ->postJson('/api/v1/logout');
 
         $resGlobalLogout->assertStatus(200);
+
+        $this->app['auth']->forgetGuards();
+        $this->withHeader('Authorization', 'Bearer '.$globalLogoutToken)
+            ->getJson('/api/v1/me')
+            ->assertStatus(401);
     }
 
     /** @test */
@@ -328,11 +358,18 @@ class PlatformSuperAdminTest extends TestCase
 
     protected function tearDown(): void
     {
-        if (isset($this->tenant1)) {
-            $this->tenant1->delete();
+        if (function_exists('tenancy') && tenancy()->initialized) {
+            tenancy()->end();
         }
-        if (isset($this->tenant2)) {
-            $this->tenant2->delete();
+
+        foreach (['tenant1', 'tenant2'] as $prop) {
+            if (isset($this->{$prop})) {
+                try {
+                    $this->{$prop}->delete();
+                } catch (\Throwable) {
+                    // Ignore cleanup errors when database was already torn down
+                }
+            }
         }
 
         parent::tearDown();

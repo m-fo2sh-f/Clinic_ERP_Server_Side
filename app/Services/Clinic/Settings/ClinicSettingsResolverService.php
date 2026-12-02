@@ -8,6 +8,7 @@ use App\Models\Branch;
 use App\Models\ClinicSetting;
 use App\Models\User;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 
 class ClinicSettingsResolverService
 {
@@ -156,7 +157,7 @@ class ClinicSettingsResolverService
     /**
      * Enforce strict IDOR prevention and resolve the verified target doctor ID.
      */
-    public function resolveTargetDoctorId(User $user, ?string $requestedDoctorId): ?string
+    public function resolveTargetDoctorId(User $user, string|int|null $requestedDoctorId, ?string $branchId = null): ?string
     {
         $isOwnerOrAdmin = $user->hasRole('clinic_owner') || (bool) $user->is_super_admin;
 
@@ -165,8 +166,24 @@ class ClinicSettingsResolverService
             return (string) $user->id;
         }
 
-        // Clinic owner can target a specific doctor or leave null for branch default
-        return ($requestedDoctorId && trim($requestedDoctorId) !== '') ? trim($requestedDoctorId) : null;
+        if ($requestedDoctorId === null || trim((string) $requestedDoctorId) === '') {
+            return null;
+        }
+
+        $targetId = trim((string) $requestedDoctorId);
+        $targetUser = User::find($targetId);
+
+        if (! $targetUser || ! $targetUser->hasAnyRole(['doctor', 'clinic_owner'])) {
+            abort(422, 'الطبيب المحدد غير موجود أو لا يملك صلاحية طبيب.');
+        }
+
+        if ($branchId !== null && $branchId !== '' && ! $targetUser->hasRole('clinic_owner')) {
+            if (! $targetUser->branches()->where('branches.id', $branchId)->exists()) {
+                abort(422, 'الطبيب المحدد لا ينتمي إلى هذا الفرع.');
+            }
+        }
+
+        return (string) $targetUser->id;
     }
 
     /**
@@ -174,7 +191,7 @@ class ClinicSettingsResolverService
      */
     public function resolvePrescriptionTemplate(string $branchId, ?string $targetDoctorId, User $user): array
     {
-        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId);
+        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId, $branchId);
         $branchDoctors = $this->getBranchDoctors($branchId);
         $vitalsResolved = $this->resolveVitalsConfig($branchId, $targetDoctorId, $user);
         $activeVitalsConfig = $vitalsResolved['config'] ?? self::DEFAULT_VITALS_CONFIG;
@@ -229,7 +246,7 @@ class ClinicSettingsResolverService
      */
     public function resolveVitalsConfig(string $branchId, ?string $targetDoctorId, User $user): array
     {
-        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId);
+        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId, $branchId);
         $branchDoctors = $this->getBranchDoctors($branchId);
 
         // 1. Doctor Custom Setting
@@ -311,7 +328,7 @@ class ClinicSettingsResolverService
      */
     public function savePrescriptionTemplate(string $branchId, ?string $targetDoctorId, User $user, array $data): array
     {
-        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId);
+        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId, $branchId);
 
         if (array_key_exists('doctor_override', $data) && $data['doctor_override'] === false) {
             if ($verifiedDoctorId) {
@@ -389,7 +406,7 @@ class ClinicSettingsResolverService
      */
     public function saveVitalsConfig(string $branchId, ?string $targetDoctorId, User $user, array $config): array
     {
-        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId);
+        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId, $branchId);
 
         $query = ClinicSetting::where('branch_id', $branchId);
         $setting = $verifiedDoctorId
@@ -415,49 +432,57 @@ class ClinicSettingsResolverService
      */
     public function uploadImage(string $branchId, ?string $targetDoctorId, User $user, UploadedFile $file, string $imageField = 'image_path'): array
     {
-        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId);
-        $tenantId = tenant('id') ?? 'default';
-
-        $query = ClinicSetting::where('branch_id', $branchId);
-        $setting = $verifiedDoctorId
-            ? $query->where('doctor_id', $verifiedDoctorId)->first()
-            : $query->whereNull('doctor_id')->first();
-
-        if (! $setting) {
-            $setting = new ClinicSetting([
-                'branch_id' => $branchId,
-                'doctor_id' => $verifiedDoctorId,
-                'queue_strategy' => 'hybrid',
-                'prescription_template' => self::DEFAULT_PRESCRIPTION_TEMPLATE,
-            ]);
-        }
-
-        $currentTemplate = $setting->prescription_template ?: self::DEFAULT_PRESCRIPTION_TEMPLATE;
-
-        // Delete old image if exists
-        $oldPath = $currentTemplate[$imageField] ?? null;
-        if ($oldPath) {
-            $this->storageService->deleteImage($oldPath, $tenantId);
-        }
-
-        // Store new image with isolated subfolder per doctor and image type (background vs guide)
+        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId, $branchId);
+        $tenantId = (string) (tenant('id') ?? 'default');
         $baseSubFolder = $verifiedDoctorId ? "doctor_{$verifiedDoctorId}" : 'default';
         $subFolder = $imageField === 'guide_image_path' ? "{$baseSubFolder}_guide" : $baseSubFolder;
+
+        // Store and verify the new image BEFORE mutating DB or deleting old assets.
         $storedPath = $this->storageService->storeImage($file, $tenantId, $branchId, $subFolder);
+        $oldPath = null;
 
-        $currentTemplate[$imageField] = $storedPath;
-        if ($imageField === 'image_path') {
-            $currentTemplate['mode'] = 'custom_image';
-        }
-        $setting->prescription_template = $currentTemplate;
-        $setting->save();
+        try {
+            DB::transaction(function () use ($branchId, $verifiedDoctorId, $imageField, $storedPath, &$oldPath): void {
+                $query = ClinicSetting::where('branch_id', $branchId);
+                $setting = $verifiedDoctorId
+                    ? $query->where('doctor_id', $verifiedDoctorId)->lockForUpdate()->first()
+                    : $query->whereNull('doctor_id')->lockForUpdate()->first();
 
-        if ($verifiedDoctorId) {
-            $targetUser = User::find($verifiedDoctorId);
-            if ($targetUser) {
-                $targetUser->update(['prescription_template' => $currentTemplate]);
-            }
+                if (! $setting) {
+                    $setting = new ClinicSetting([
+                        'branch_id' => $branchId,
+                        'doctor_id' => $verifiedDoctorId,
+                        'queue_strategy' => 'hybrid',
+                        'prescription_template' => self::DEFAULT_PRESCRIPTION_TEMPLATE,
+                    ]);
+                }
+
+                $currentTemplate = $setting->prescription_template ?: self::DEFAULT_PRESCRIPTION_TEMPLATE;
+                $oldPath = $currentTemplate[$imageField] ?? null;
+
+                $currentTemplate[$imageField] = $storedPath;
+                if ($imageField === 'image_path') {
+                    $currentTemplate['mode'] = 'custom_image';
+                }
+                $setting->prescription_template = $currentTemplate;
+                $setting->save();
+
+                if ($verifiedDoctorId) {
+                    $targetUser = User::whereKey($verifiedDoctorId)->lockForUpdate()->first();
+                    if ($targetUser) {
+                        $targetUser->update(['prescription_template' => $currentTemplate]);
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            $this->storageService->deleteImage($storedPath, $tenantId);
+            throw $e;
         }
+
+        if ($oldPath && $oldPath !== $storedPath) {
+            $this->storageService->deleteImage($oldPath, $tenantId);
+        }
+        $this->storageService->purgeStaleFiles($storedPath, $tenantId, $branchId, $subFolder);
 
         return $this->resolvePrescriptionTemplate($branchId, $verifiedDoctorId, $user);
     }
@@ -467,7 +492,7 @@ class ClinicSettingsResolverService
      */
     public function deleteImage(string $branchId, ?string $targetDoctorId, User $user, string $imageField = 'image_path'): array
     {
-        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId);
+        $verifiedDoctorId = $this->resolveTargetDoctorId($user, $targetDoctorId, $branchId);
         $tenantId = tenant('id') ?? 'default';
 
         $query = ClinicSetting::where('branch_id', $branchId);

@@ -4,6 +4,7 @@ namespace App\Services\Clinic\Patient;
 
 use App\Models\Patient;
 use App\Models\User;
+use App\Support\SqlLikeSanitizer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Request;
@@ -90,11 +91,12 @@ class PatientService
 
         if ($isNumericOrPhone) {
             $cleanPhone = preg_replace('/[^\d]/', '', $term);
-            $query->where(function ($q) use ($cleanPhone, $term) {
+            $prefixTerm = SqlLikeSanitizer::prefix($term);
+            $query->where(function ($q) use ($cleanPhone, $prefixTerm) {
                 if (! empty($cleanPhone)) {
-                    $q->where('phone', 'LIKE', "{$cleanPhone}%");
+                    $q->where('phone', 'LIKE', SqlLikeSanitizer::prefix($cleanPhone));
                 }
-                $q->orWhere('medical_number', 'LIKE', "{$term}%");
+                $q->orWhere('medical_number', 'LIKE', $prefixTerm);
             });
 
             return;
@@ -111,7 +113,7 @@ class PatientService
         }
 
         // 3. Short strings (< 3 characters) or fallback: Prefix match
-        $query->where('name', 'LIKE', "{$term}%");
+        $query->where('name', 'LIKE', SqlLikeSanitizer::prefix($term));
     }
 
     /**

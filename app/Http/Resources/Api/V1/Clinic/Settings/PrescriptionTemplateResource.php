@@ -18,7 +18,6 @@ class PrescriptionTemplateResource extends JsonResource
 
         $imagePath = $data['image_path'] ?? null;
         $imageUrl = $imagePath ? url('/api/v1/clinic-settings/prescription-template/image/'.basename($imagePath)) : null;
-        $directStorageUrl = $imagePath ? asset('storage/'.ltrim($imagePath, '/')) : null;
 
         $guideImagePath = $data['guide_image_path'] ?? null;
         $guideImageUrl = $guideImagePath ? url('/api/v1/clinic-settings/prescription-template/image/'.basename($guideImagePath)) : null;
@@ -26,7 +25,7 @@ class PrescriptionTemplateResource extends JsonResource
         return [
             'layout_mode' => $data['layout_mode'] ?? 'standard_flow',
             'mode' => $data['mode'] ?? 'builtin',
-            'paper_size' => $data['paper_size'] ?? 'A5',
+            'paper_size' => $data['paper_size'] ?? 'A4',
             'template_id' => $data['template_id'] ?? 'egyptian_clinic',
             'body_layout' => $data['body_layout'] ?? 'columns',
             'font_size' => $data['font_size'] ?? 'md',
@@ -58,7 +57,6 @@ class PrescriptionTemplateResource extends JsonResource
             'background_image' => $imageUrl,
             'guide_image_path' => $guideImagePath,
             'guide_image_url' => $guideImageUrl,
-            'direct_storage_url' => $directStorageUrl,
             'is_doctor_override' => (bool) ($data['is_doctor_override'] ?? false),
             'doctor_id' => $data['doctor_id'] ?? null,
             'branch_id' => $data['branch_id'] ?? null,

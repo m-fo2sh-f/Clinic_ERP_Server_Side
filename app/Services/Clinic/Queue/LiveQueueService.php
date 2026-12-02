@@ -244,7 +244,7 @@ class LiveQueueService
     /**
      * استدعاء المريض التالي للكشف
      */
-    public function callNextPatient(string $branchId, ?int $doctorId = null, ?string $roomName = null): ?LiveQueue
+    public function callNextPatient(string $branchId, int|string|null $doctorId = null, ?string $roomName = null): ?LiveQueue
     {
         return DB::transaction(function () use ($branchId, $doctorId, $roomName) {
             [$startTime, $endTime] = ShiftHelper::getShiftWindow();
@@ -308,7 +308,7 @@ class LiveQueueService
 
             // 3. إنشاء وربط سجل الـ Encounter
             $encounterService = app(EncounterService::class);
-            $encounter = $encounterService->startEncounterFromQueue($nextPatient, (int) $effectiveDoctorId);
+            $encounter = $encounterService->startEncounterFromQueue($nextPatient, $effectiveDoctorId);
 
             $nextPatient->update(['encounter_id' => $encounter->id]);
             $nextPatient->setRelation('encounter', $encounter);

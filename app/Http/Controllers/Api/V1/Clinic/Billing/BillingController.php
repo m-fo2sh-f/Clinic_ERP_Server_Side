@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\V1\Clinic\Billing;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Api\V1\Billing\AddServiceItemRequest;
 use App\Http\Requests\Api\V1\Billing\ProcessPaymentRequest;
+use App\Http\Resources\Api\V1\Billing\InvoiceResource;
 use App\Models\Appointment;
 use App\Models\Encounter;
 use App\Models\Invoice;
@@ -43,6 +44,7 @@ class BillingController extends Controller
         ];
 
         $invoices = $this->billingService->getInvoicesPaginated($branchId, $filters);
+        $invoices->through(fn (Invoice $invoice) => (new InvoiceResource($invoice))->resolve($request));
 
         return response()->json([
             'status' => 'success',
@@ -67,7 +69,7 @@ class BillingController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'data' => $invoices,
+            'data' => InvoiceResource::collection($invoices),
         ]);
     }
 
@@ -98,13 +100,13 @@ class BillingController extends Controller
      */
     public function show(Request $request, string $id): JsonResponse
     {
-        $invoice = Invoice::with(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'branch'])->findOrFail($id);
+        $invoice = Invoice::with(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch'])->findOrFail($id);
 
         $this->authorizeBranchAccess($request->user(), $invoice->branch_id);
 
         return response()->json([
             'status' => 'success',
-            'data' => $invoice,
+            'data' => new InvoiceResource($invoice),
         ]);
     }
 
@@ -123,7 +125,7 @@ class BillingController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'تمت إضافة الخدمة بنجاح',
-            'data' => $updatedInvoice,
+            'data' => new InvoiceResource($updatedInvoice),
         ]);
     }
 
@@ -141,7 +143,7 @@ class BillingController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'تم حذف البند بنجاح',
-            'data' => $updatedInvoice,
+            'data' => new InvoiceResource($updatedInvoice),
         ]);
     }
 
@@ -165,7 +167,7 @@ class BillingController extends Controller
         return response()->json([
             'status' => 'success',
             'message' => 'تم تسجيل الدفع بنجاح',
-            'data' => $updatedInvoice,
+            'data' => new InvoiceResource($updatedInvoice),
         ]);
     }
 
@@ -182,7 +184,7 @@ class BillingController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'data' => $invoice->load(['items', 'patient', 'appointment.doctor', 'branch']),
+            'data' => new InvoiceResource($invoice->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch'])),
         ]);
     }
 
@@ -211,7 +213,7 @@ class BillingController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'data' => $invoice->load(['items', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']),
+            'data' => new InvoiceResource($invoice->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch'])),
         ]);
     }
 
@@ -228,7 +230,7 @@ class BillingController extends Controller
 
         return response()->json([
             'status' => 'success',
-            'data' => $invoice->load(['items', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']),
+            'data' => new InvoiceResource($invoice->load(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch'])),
         ]);
     }
 

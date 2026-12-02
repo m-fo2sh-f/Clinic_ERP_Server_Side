@@ -16,7 +16,7 @@ class ProcessPaymentRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'payments' => ['required', 'array', 'min:1'],
+            'payments' => ['required', 'array', 'min:1', 'max:10'],
             'payments.*.method' => ['required', 'string', Rule::in(PaymentMethod::values())],
             'payments.*.amount' => ['required', 'numeric', 'gt:0'],
             'payments.*.transaction_reference' => ['nullable', 'string', 'max:100'],

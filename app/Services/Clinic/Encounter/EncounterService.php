@@ -34,7 +34,7 @@ class EncounterService
      * Start a walk-in encounter atomically.
      * Handles inline patient lookup/creation and draft safeguards.
      */
-    public function startWalkIn(array $data, int $doctorId, string $branchId): Encounter
+    public function startWalkIn(array $data, int|string $doctorId, string $branchId): Encounter
     {
         return DB::transaction(function () use ($data, $doctorId, $branchId) {
             $patient = null;
@@ -112,11 +112,19 @@ class EncounterService
      *
      * @return array{encounter: Encounter, prescription: ?Prescription, invoice: ?Invoice}
      */
-    public function completeEncounter(string $encounterId, array $data, int $doctorId): array
+    public function completeEncounter(string $encounterId, array $data, int|string $doctorId): array
     {
         return DB::transaction(function () use ($encounterId, $data, $doctorId) {
             // Lock encounter for update to guard against concurrent completion
             $encounter = Encounter::lockForUpdate()->with(['patient', 'branch'])->findOrFail($encounterId);
+
+            $user = auth()->user();
+            $isAssignedDoctor = $encounter->doctor_id !== null && (string) $encounter->doctor_id === (string) $doctorId;
+            $isClinicOwner = $user && method_exists($user, 'hasRole') && $user->hasRole('clinic_owner');
+
+            if (! $isAssignedDoctor && ! $isClinicOwner) {
+                throw new \InvalidArgumentException('غير مصرح لك بإنهاء جلسة فحص تخص طبيباً آخر.', 403);
+            }
 
             $statusValue = $encounter->status instanceof EncounterStatus
                 ? $encounter->status->value
@@ -240,7 +248,7 @@ class EncounterService
             return [
                 'encounter' => $encounter->fresh(['patient', 'branch', 'doctor']),
                 'prescription' => $prescription,
-                'invoice' => $invoice?->fresh(['items', 'payments', 'patient']),
+                'invoice' => $invoice?->fresh(['items.service', 'payments.cashier', 'patient', 'appointment.doctor', 'encounter.doctor', 'branch']),
             ];
         });
     }
@@ -248,7 +256,7 @@ class EncounterService
     /**
      * Initialize encounter from queue call.
      */
-    public function startEncounterFromQueue(LiveQueue $queueItem, int $doctorId): Encounter
+    public function startEncounterFromQueue(LiveQueue $queueItem, int|string $doctorId): Encounter
     {
         return DB::transaction(function () use ($queueItem, $doctorId) {
             if ($queueItem->encounter_id) {
@@ -277,7 +285,7 @@ class EncounterService
     /**
      * Retrieve any in_progress active encounter for the authenticated doctor in a branch.
      */
-    public function getActiveEncounterForDoctor(int $doctorId, string $branchId): ?Encounter
+    public function getActiveEncounterForDoctor(int|string $doctorId, string $branchId): ?Encounter
     {
         return Encounter::where('doctor_id', $doctorId)
             ->where('branch_id', $branchId)
@@ -290,12 +298,16 @@ class EncounterService
     /**
      * Abandon an encounter (Patient absence / Doctor abort).
      */
-    public function abandonEncounter(string $encounterId, int $doctorId): Encounter
+    public function abandonEncounter(string $encounterId, int|string $doctorId): Encounter
     {
         return DB::transaction(function () use ($encounterId, $doctorId) {
             $encounter = Encounter::lockForUpdate()->findOrFail($encounterId);
 
-            if ($encounter->doctor_id !== $doctorId && ! auth()->user()->hasRole('clinic_owner')) {
+            $user = auth()->user();
+            $isAssignedDoctor = $encounter->doctor_id !== null && (string) $encounter->doctor_id === (string) $doctorId;
+            $isClinicOwner = $user && method_exists($user, 'hasRole') && $user->hasRole('clinic_owner');
+
+            if (! $isAssignedDoctor && ! $isClinicOwner) {
                 throw new \InvalidArgumentException('غير مصرح لك بإلغاء جلسة فحص تخص طبيباً آخر.', 403);
             }
 
@@ -343,7 +355,7 @@ class EncounterService
     /**
      * Get aggregated today's summary for solo doctor workspace.
      */
-    public function getTodaySummary(string $branchId, ?int $doctorId = null): array
+    public function getTodaySummary(string $branchId, int|string|null $doctorId = null): array
     {
         $query = Encounter::where('branch_id', $branchId)
             ->whereBetween('created_at', [now()->startOfDay(), now()->endOfDay()]);

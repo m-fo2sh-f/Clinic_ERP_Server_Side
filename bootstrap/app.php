@@ -1,13 +1,17 @@
 <?php
 
 use App\Http\Middleware\EnsureUserBelongsToTenant;
+use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\EnsureUserIsSuperAdmin;
+use App\Http\Middleware\PreventAccessFromTenantDomains;
 use App\Http\Middleware\SetApiLocale;
 use App\Http\Middleware\SetBranchContext;
 use Illuminate\Auth\Access\AuthorizationException;
 // 🎯 1. استدعاء Middleware الخاصة بـ Spatie Permission
 use Illuminate\Auth\AuthenticationException;
+use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -33,6 +37,7 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         // 🎯 تسجيل الـ Middleware Aliases
         $middleware->alias([
+            'active.user' => EnsureUserIsActive::class,
             'tenant.user' => EnsureUserBelongsToTenant::class,
             'platform.admin' => EnsureUserIsSuperAdmin::class,
             'role' => RoleMiddleware::class,
@@ -40,14 +45,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'role_or_permission' => RoleOrPermissionMiddleware::class,
         ]);
 
-        // 🎯 استثناء كافة روتات الـ API من فحص الـ HTML Form CSRF Token
-        $middleware->validateCsrfTokens(except: [
-            'api/*',
-            'api/v1/*',
-            '*/api/*',
-            '*/api/v1/*',
-            'sanctum/csrf-cookie',
-        ]);
+        // Sanctum Stateful SPA CSRF validation enforced across all web & API routes without exemptions
 
         // 🌐 تفعيل الـ Localization وتحديد لغة الـ API مع هيدر Vary: Accept-Language
         $middleware->web(append: [
@@ -56,6 +54,11 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->api(prepend: [
             SetApiLocale::class,
         ]);
+
+        $middleware->prependToPriorityList(
+            AuthenticatesRequests::class,
+            PreventAccessFromTenantDomains::class,
+        );
 
         // SetBranchContext moved to authenticated tenant routes
     })
@@ -149,8 +152,13 @@ return Application::configure(basePath: dirname(__DIR__))
                 }
 
                 // 8. Fail-safe Catch-All Server / Database Errors (500)
-                // Log internally with full contextual metadata
-                Log::error('Unhandled API Exception: '.$e->getMessage(), [
+                // Log internally with sanitized message (redact raw SQL/PDO values)
+                $safeLogMessage = $e instanceof QueryException || $e instanceof PDOException
+                    ? 'Database error ['.get_class($e).'] (SQL and bound values redacted)'
+                    : (string) preg_replace('/\(Connection:.*?SQL:.*\)/s', '(SQL redacted)', (string) $e->getMessage());
+                $safeLogMessage = (string) preg_replace('/SQL:\s*.*$/is', 'SQL: [REDACTED]', $safeLogMessage);
+
+                Log::error('Unhandled API Exception: '.$safeLogMessage, [
                     'tenant_id' => function_exists('tenant') && tenant() ? tenant('id') : null,
                     'user_id' => auth()->id(),
                     'path' => $request->path(),
@@ -164,7 +172,7 @@ return Application::configure(basePath: dirname(__DIR__))
                     'success' => false,
                     'error_code' => 'INTERNAL_SERVER_ERROR',
                     'message' => 'حدث خطأ غير متوقع في الخادم، تم تسجيل المشكلة وجارٍ التعامل معها.',
-                    'details' => config('app.debug') ? [$e->getMessage()] : [],
+                    'details' => config('app.debug') ? [$safeLogMessage] : [],
                 ], 500);
             }
         });

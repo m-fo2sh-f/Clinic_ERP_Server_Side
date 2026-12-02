@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\SqlLikeSanitizer;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -52,19 +53,19 @@ class Drug extends Model
 
         // 1. Purely numeric: Barcode prefix lookup using idx_drugs_barcode
         if (preg_match('/^[0-9]+$/', $term)) {
-            return $query->where('barcode', 'LIKE', "{$term}%");
+            return $query->where('barcode', 'LIKE', SqlLikeSanitizer::prefix($term));
         }
 
         // 2. Short queries (< 3 chars): Prefix match on trade_name using idx_drugs_trade_name
         if (mb_strlen($term) < 3) {
-            return $query->where('trade_name', 'LIKE', "{$term}%");
+            return $query->where('trade_name', 'LIKE', SqlLikeSanitizer::prefix($term));
         }
 
         // 3. Queries >= 3 chars: Native MySQL Full-Text search
         $booleanQuery = self::formatBooleanQuery($term);
 
         if (empty($booleanQuery)) {
-            return $query->where('trade_name', 'LIKE', "{$term}%");
+            return $query->where('trade_name', 'LIKE', SqlLikeSanitizer::prefix($term));
         }
 
         return $query->whereRaw(
