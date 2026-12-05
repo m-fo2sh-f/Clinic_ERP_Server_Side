@@ -102,6 +102,14 @@ class EncounterService
                 'started_at' => now(),
             ]);
 
+            DB::afterCommit(function () use ($branchId) {
+                try {
+                    event(new LiveQueueUpdated($branchId));
+                } catch (\Throwable $e) {
+                    logger()->warning('WebSocket broadcast failed in startWalkIn: '.$e->getMessage());
+                }
+            });
+
             return $encounter->load(['patient', 'branch', 'doctor']);
         });
     }

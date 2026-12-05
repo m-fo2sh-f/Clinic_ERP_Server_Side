@@ -3,6 +3,7 @@
 namespace App\Services\Clinic\Appointment;
 
 use App\Enums\AppointmentStatus;
+use App\Events\LiveQueueUpdated;
 use App\Helpers\ShiftHelper;
 use App\Models\Appointment;
 use App\Models\LiveQueue;
@@ -69,7 +70,7 @@ class AppointmentService
 
             $patientId = $this->patientService->resolvePatient($data);
 
-            return Appointment::create([
+            $appointment = Appointment::create([
                 'branch_id' => $branchId,
                 'patient_id' => $patientId,
                 'doctor_id' => $doctorId,
@@ -77,6 +78,10 @@ class AppointmentService
                 'type' => $data['type'],
                 'status' => $data['status'] ?? AppointmentStatus::BOOKING->value,
             ]);
+
+            $this->broadcastQueueUpdatedAfterCommit((string) $branchId);
+
+            return $appointment;
         });
     }
 
@@ -84,6 +89,7 @@ class AppointmentService
     {
         return DB::transaction(function () use ($id, $data) {
             $appointment = Appointment::lockForUpdate()->with('patient')->findOrFail($id);
+            $originalBranchId = (string) $appointment->branch_id;
 
             $newDoctorId = $data['doctor_id'] ?? $appointment->doctor_id;
             $newTime = $data['appointment_time'] ?? $appointment->appointment_time;
@@ -157,6 +163,11 @@ class AppointmentService
 
             $appointment->load('patient');
 
+            $this->broadcastQueueUpdatedAfterCommit((string) $appointment->branch_id);
+            if ($originalBranchId !== '' && $originalBranchId !== (string) $appointment->branch_id) {
+                $this->broadcastQueueUpdatedAfterCommit($originalBranchId);
+            }
+
             return $appointment;
         });
     }
@@ -165,6 +176,7 @@ class AppointmentService
     {
         return DB::transaction(function () use ($id) {
             $appointment = Appointment::lockForUpdate()->findOrFail($id);
+            $branchId = (string) $appointment->branch_id;
 
             $currentStatus = $appointment->status instanceof AppointmentStatus
                 ? $appointment->status->value
@@ -176,7 +188,13 @@ class AppointmentService
 
             LiveQueue::where('appointment_id', $appointment->id)->delete();
 
-            return (bool) $appointment->delete();
+            $deleted = (bool) $appointment->delete();
+
+            if ($deleted) {
+                $this->broadcastQueueUpdatedAfterCommit($branchId);
+            }
+
+            return $deleted;
         });
     }
 
@@ -202,6 +220,8 @@ class AppointmentService
 
             $existingQueue = LiveQueue::where('appointment_id', $appointment->id)->first();
             if ($existingQueue) {
+                $this->broadcastQueueUpdatedAfterCommit((string) $appointment->branch_id);
+
                 return $existingQueue;
             }
 
@@ -210,6 +230,21 @@ class AppointmentService
                 'appointment_id' => $appointment->id,
                 'doctor_id' => $appointment->doctor_id,
             ], $appointment->branch_id);
+        });
+    }
+
+    private function broadcastQueueUpdatedAfterCommit(string $branchId): void
+    {
+        if ($branchId === '') {
+            return;
+        }
+
+        DB::afterCommit(function () use ($branchId) {
+            try {
+                event(new LiveQueueUpdated($branchId));
+            } catch (\Throwable $e) {
+                logger()->warning('WebSocket broadcast failed in AppointmentService: '.$e->getMessage());
+            }
         });
     }
 }
