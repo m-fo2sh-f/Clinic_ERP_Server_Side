@@ -1063,6 +1063,29 @@ class SecurityAuditRegressionTest extends TestCase
         $this->assertFalse($branchCallback($crossTenantUser, (string) $this->branchA1->id));
         $this->assertFalse($userCallback($crossTenantUser, (string) $crossTenantUser->id));
         tenancy()->end();
+
+        // 7. Reverb allowed_origins allows clinic subdomains and blocks external/spoofed hosts
+        $allowedOrigins = config('reverb.apps.apps.0.allowed_origins', []);
+        $this->assertNotContains('*', $allowedOrigins);
+        $isOriginAllowed = static function (string $host) use ($allowedOrigins): bool {
+            foreach ($allowedOrigins as $pattern) {
+                if (Str::is($pattern, $host)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        $this->assertTrue($isOriginAllowed('localhost'));
+        $this->assertTrue($isOriginAllowed('clinic1.localhost'));
+        $this->assertTrue($isOriginAllowed('127.0.0.1'));
+        $this->assertTrue($isOriginAllowed('my-saas.test'));
+        $this->assertTrue($isOriginAllowed('clinic1.my-saas.test'));
+        $this->assertTrue($isOriginAllowed('al-noor.my-saas.test'));
+        $this->assertFalse($isOriginAllowed('evil.com'));
+        $this->assertFalse($isOriginAllowed('evil-my-saas.test'));
+        $this->assertFalse($isOriginAllowed('clinic1.my-saas.test.evil.com'));
     }
 
     // =========================================================================

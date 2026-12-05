@@ -82,10 +82,18 @@ return [
                     'scheme' => env('REVERB_SCHEME', 'https'),
                     'useTLS' => env('REVERB_SCHEME', 'https') === 'https',
                 ],
-                'allowed_origins' => array_values(array_filter(array_map(
+                'allowed_origins' => array_values(array_unique(array_filter(array_map(
                     'trim',
-                    explode(',', (string) env('REVERB_ALLOWED_ORIGINS', 'localhost,127.0.0.1,my-saas.test'))
-                ))),
+                    explode(',', (string) (env('REVERB_ALLOWED_ORIGINS') ?: implode(',', array_filter([
+                        'localhost',
+                        '*.localhost',
+                        '127.0.0.1',
+                        'my-saas.test',
+                        '*.my-saas.test',
+                        env('APP_DOMAIN') ?: null,
+                        env('APP_DOMAIN') ? '*.'.ltrim((string) env('APP_DOMAIN'), '*.') : null,
+                    ]))))
+                )))),
                 'ping_interval' => env('REVERB_APP_PING_INTERVAL', 60),
                 'activity_timeout' => env('REVERB_APP_ACTIVITY_TIMEOUT', 30),
                 'max_connections' => env('REVERB_APP_MAX_CONNECTIONS'),
