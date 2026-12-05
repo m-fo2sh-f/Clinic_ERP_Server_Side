@@ -22,6 +22,7 @@ use Spatie\Permission\Exceptions\UnauthorizedException;
 use Spatie\Permission\Middleware\PermissionMiddleware;
 use Spatie\Permission\Middleware\RoleMiddleware;
 use Spatie\Permission\Middleware\RoleOrPermissionMiddleware;
+use Stancl\Tenancy\Contracts\TenantCouldNotBeIdentifiedException;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\ConflictHttpException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -102,7 +103,17 @@ return Application::configure(basePath: dirname(__DIR__))
                     ], 403);
                 }
 
-                // 4. ModelNotFoundException & NotFoundHttpException
+                // 4. Tenant identification failure & NotFound
+                if ($e instanceof TenantCouldNotBeIdentifiedException) {
+                    return response()->json([
+                        'success' => false,
+                        'error_code' => 'TENANT_NOT_FOUND',
+                        'message' => 'لم يتم العثور على عيادة مسجلة لهذا النطاق.',
+                        'details' => [],
+                    ], 404);
+                }
+
+                // 5. ModelNotFoundException & NotFoundHttpException
                 if ($e instanceof ModelNotFoundException ||
                     $e instanceof NotFoundHttpException) {
                     return response()->json([

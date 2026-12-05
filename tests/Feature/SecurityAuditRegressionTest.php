@@ -339,6 +339,11 @@ class SecurityAuditRegressionTest extends TestCase
             ->getJson('http://evil.localhost/api/v1/platform/metrics')
             ->assertStatus(404);
 
+        // Unregistered tenant subdomain returns clean 404 TENANT_NOT_FOUND instead of 500
+        $this->getJson('http://unregistered-clinic.my-saas.test/sanctum/csrf-cookie')
+            ->assertStatus(404)
+            ->assertJsonPath('error_code', 'TENANT_NOT_FOUND');
+
         // Central domain returns 200 for super_admin
         if (tenancy()->initialized) {
             tenancy()->end();

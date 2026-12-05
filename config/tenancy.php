@@ -36,13 +36,15 @@ return [
      *
      * To configure their behavior, see the config keys below.
      */
-    'bootstrappers' => [
+    'bootstrappers' => array_values(array_filter([
         DatabaseTenancyBootstrapper::class,
-        CacheTenancyBootstrapper::class,
+        in_array(env('CACHE_STORE', 'database'), ['redis', 'memcached', 'dynamodb', 'array'], true)
+            ? CacheTenancyBootstrapper::class
+            : null,
         FilesystemTenancyBootstrapper::class,
         QueueTenancyBootstrapper::class,
         // Stancl\Tenancy\Bootstrappers\RedisTenancyBootstrapper::class, // Note: phpredis is needed
-    ],
+    ])),
 
     /**
      * Database tenancy config. Used by DatabaseTenancyBootstrapper.
